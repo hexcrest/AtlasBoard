@@ -514,6 +514,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <a href="#capabilities" className="hover:text-white">Features</a>
             <a href="#use-cases" className="hover:text-white">Use cases</a>
             <a href="#templates" className="hover:text-white">Templates</a>
+            <a href="/privacy.html" className="hover:text-white">Privacy Policy</a>
+            <a href="/terms.html" className="hover:text-white">Terms</a>
             <button onClick={() => onGoLogin()} className="hover:text-white">Sign in with Google</button>
           </div>
         </div>
