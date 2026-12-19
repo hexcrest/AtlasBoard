@@ -494,6 +494,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
           if (c.style === 'ORTHOGONAL') {
             d = `M ${sx} ${sy} L ${mx} ${sy} L ${mx} ${ey} L ${ex} ${ey}`;
+          } else if (c.style === 'STRAIGHT') {
+            d = `M ${sx} ${sy} L ${ex} ${ey}`;
           } else {
             const dist = Math.hypot(ex - sx, ey - sy) * 0.42;
             const n1 = portNormal(c.fromPort);

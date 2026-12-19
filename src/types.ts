@@ -1,8 +1,18 @@
 export type NodeType = 'NOTE' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME';
-export type ShapeKind = 'RECTANGLE' | 'DIAMOND' | 'CIRCLE' | 'FRAME';
+export type ShapeKind =
+  | 'RECTANGLE'
+  | 'ROUNDED_RECT'
+  | 'DIAMOND'
+  | 'CIRCLE'
+  | 'PILL'
+  | 'DATABASE'
+  | 'DOCUMENT'
+  | 'PARALLELOGRAM'
+  | 'HEXAGON'
+  | 'FRAME';
 export type KanbanStatus = 'NONE' | 'TODO' | 'DOING' | 'DONE';
 export type PortSide = 'TOP' | 'RIGHT' | 'BOTTOM' | 'LEFT';
-export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL';
+export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT';
 export type CanvasToolMode = 'SELECT' | 'PAN' | 'BOX_SELECT' | 'PEN' | 'HIGHLIGHTER';
 export type BoardViewMode = 'CANVAS' | 'KANBAN' | 'TABLE';
 export type TransformKind = 'MIND_MAP' | 'FLOWCHART' | 'PRESENTATION';
@@ -10,6 +20,31 @@ export type TransformKind = 'MIND_MAP' | 'FLOWCHART' | 'PRESENTATION';
 export type AiMode = 'DISABLED' | 'ON_DEVICE' | 'LOCAL_SERVER' | 'BYO_API';
 export type LocalServerPreset = 'OLLAMA' | 'LM_STUDIO' | 'CUSTOM_LAN';
 export type CloudApiPreset = 'OPENAI' | 'GEMINI' | 'ANTHROPIC' | 'OPENROUTER' | 'GROQ' | 'CUSTOM';
+
+export type AuthProviderKind = 'email' | 'google' | 'microsoft' | 'claude' | 'slack' | 'sso';
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  name: string;
+  provider: AuthProviderKind;
+  passwordHash?: string;
+  passwordSalt?: string;
+  workspaceName: string;
+  plan: 'Free' | 'Individual' | 'Team' | 'Enterprise';
+  avatarColor: string;
+  createdAt: number;
+  lastLoginAt: number;
+}
+
+export interface Folder {
+  id: string;
+  ownerId: string;
+  name: string;
+  parentId?: string | null;
+  colorHex?: string;
+  createdAt: number;
+}
 
 export interface ChecklistItem {
   id: string;
@@ -19,14 +54,22 @@ export interface ChecklistItem {
 
 export interface Board {
   id: string;
+  ownerId: string;
   title: string;
+  folderId?: string | null;
   parentBoardId?: string | null;
   parentNodeId?: string | null;
+  starred?: boolean;
+  trashed?: boolean;
+  shared?: boolean;
+  joinCode?: string;
+  workspace?: string;
   viewportX: number;
   viewportY: number;
   viewportZoom: number;
   createdAt: number;
   updatedAt: number;
+  lastOpenedAt?: number;
 }
 
 export interface CanvasNode {
@@ -40,6 +83,10 @@ export interface CanvasNode {
   width: number;
   height: number;
   colorHex: string;
+  borderColorHex?: string;
+  textColorHex?: string;
+  fontSize?: number;
+  fontWeight?: 'normal' | 'bold';
   tags: string[];
   checklist: ChecklistItem[];
   mediaId?: string | null;
@@ -53,6 +100,7 @@ export interface CanvasNode {
   kanbanStatus: KanbanStatus;
   slideOrder?: number | null;
   zIndex: number;
+  locked?: boolean;
   createdAt: number;
   updatedAt: number;
 }
@@ -68,6 +116,7 @@ export interface BoardConnector {
   style: ConnectorStyle;
   colorHex: string;
   hasArrowHead: boolean;
+  dashed?: boolean;
 }
 
 export interface StrokePoint {
@@ -147,11 +196,13 @@ export interface AiChatMessage {
 }
 
 export const CARD_PALETTE = [
-  { name: 'Amber', hex: '#F59E0B' },
-  { name: 'Violet', hex: '#8B5CF6' },
-  { name: 'Sky Blue', hex: '#38BDF8' },
-  { name: 'Coral', hex: '#FB7185' },
+  { name: 'Lucid Orange', hex: '#FA7811' },
+  { name: 'Lucid Indigo', hex: '#635DFF' },
+  { name: 'Lucid Blue', hex: '#2888FA' },
   { name: 'Emerald', hex: '#10B981' },
+  { name: 'Coral', hex: '#FB7185' },
+  { name: 'Amber', hex: '#F59E0B' },
+  { name: 'Purple', hex: '#B723F6' },
   { name: 'Slate', hex: '#475569' },
 ] as const;
 
@@ -182,4 +233,9 @@ export function uid(): string {
     return crypto.randomUUID();
   }
   return 'id-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+}
+
+export function generateJoinCode(): string {
+  const num = Math.floor(100000 + Math.random() * 900000);
+  return `${String(num).slice(0, 3)}-${String(num).slice(3)}`;
 }

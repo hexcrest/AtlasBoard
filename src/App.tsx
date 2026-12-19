@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BoxSelect,
   BrainCircuit,
+  Check,
   Code2,
   ClipboardPaste,
   Eraser,
@@ -13,18 +15,18 @@ import {
   ImagePlus,
   LayoutGrid,
   Link2,
+  LogOut,
   Mic,
   Moon,
   MousePointer2,
+  PanelLeft,
   PenTool,
   Plus,
   Presentation,
   Redo2,
   Search,
   Share2,
-  Shapes,
   Sparkles,
-  Square,
   StickyNote,
   Sun,
   Undo2,
@@ -33,6 +35,7 @@ import {
 import {
   AiChatMessage,
   AiSettings,
+  AuthProviderKind,
   Board,
   BoardConnector,
   BoardSnapshot,
@@ -40,17 +43,25 @@ import {
   CARD_PALETTE,
   CanvasNode,
   CanvasToolMode,
+  ConnectorStyle,
+  Folder,
   FreehandStroke,
   NodeLink,
-  PortSide,
   ShapeKind,
   SnapshotPayload,
   StrokePoint,
   TransformKind,
+  UserAccount,
+  generateJoinCode,
   uid,
 } from './types';
 import { DEFAULT_AI_SETTINGS, dbStore } from './storage/indexedDb';
-import { StarterTemplate, createWelcomeBoard } from './utils/templates';
+import {
+  clearSession,
+  getActiveSessionUser,
+  loginOrRegisterWithProvider,
+} from './storage/authStore';
+import { STARTER_TEMPLATES, StarterTemplate } from './utils/templates';
 import { transformSelectionOffline } from './utils/transformEngine';
 import { getPdfPageCountFromBlob } from './utils/pdfHelper';
 import {
@@ -68,7 +79,11 @@ import {
   requestSemanticTransform,
   streamAiCompletion,
 } from './ai/aiEngine';
+import { LandingPage } from './components/LandingPage';
+import { AuthScreen } from './components/AuthScreen';
+import { DocumentsHome, HomeFolderView } from './components/DocumentsHome';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
+import { LucidProductMark } from './components/LucidBrand';
 import {
   BacklinksPanel,
   ConnectorEditorModal,
@@ -84,9 +99,53 @@ import {
 } from './components/BoardPanels';
 import { AiChatPanel, AiSettingsModal } from './components/AiPanels';
 
+type AppRoute =
+  | { view: 'landing' }
+  | { view: 'login' }
+  | { view: 'home'; folderId: HomeFolderView }
+  | { view: 'document'; documentId: string };
+
+function parseHashRoute(isLoggedIn: boolean): AppRoute {
+  const hash = window.location.hash || '';
+  if (hash.startsWith('#/document/')) {
+    const id = hash.slice('#/document/'.length).split('?')[0];
+    if (id) return isLoggedIn ? { view: 'document', documentId: id } : { view: 'login' };
+  }
+  if (hash.startsWith('#/home')) {
+    const qIdx = hash.indexOf('folder_id=');
+    const folderId = qIdx >= 0 ? hash.slice(qIdx + 'folder_id='.length).split('&')[0] : 'recent';
+    return isLoggedIn ? { view: 'home', folderId } : { view: 'login' };
+  }
+  if (hash.startsWith('#/login') || hash.startsWith('#/signup')) {
+    return isLoggedIn ? { view: 'home', folderId: 'recent' } : { view: 'login' };
+  }
+  if (hash.startsWith('#/landing')) {
+    return { view: 'landing' };
+  }
+  return isLoggedIn ? { view: 'home', folderId: 'recent' } : { view: 'landing' };
+}
+
+const SHAPE_LIBRARY: Array<{ kind: ShapeKind; label: string; glyph: string }> = [
+  { kind: 'RECTANGLE', label: 'Process', glyph: '▭' },
+  { kind: 'ROUNDED_RECT', label: 'Rounded', glyph: '▢' },
+  { kind: 'DIAMOND', label: 'Decision', glyph: '◇' },
+  { kind: 'PILL', label: 'Terminator', glyph: '⬭' },
+  { kind: 'CIRCLE', label: 'Circle', glyph: '○' },
+  { kind: 'DATABASE', label: 'Database', glyph: '⛁' },
+  { kind: 'DOCUMENT', label: 'Document', glyph: '📄' },
+  { kind: 'PARALLELOGRAM', label: 'Data / I-O', glyph: '▱' },
+  { kind: 'HEXAGON', label: 'Prepare', glyph: '⬡' },
+];
+
 export function App() {
   const [ready, setReady] = useState(false);
-  const [darkTheme, setDarkTheme] = useState(true);
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [route, setRoute] = useState<AppRoute>({ view: 'landing' });
+  const [pendingTemplateId, setPendingTemplateId] = useState<string | null>(null);
+
+  // Lucidchart editor defaults to crisp Light Paper Grid (#FAFBFC)
+  const [darkTheme, setDarkTheme] = useState(false);
+  const [folders, setFolders] = useState<Folder[]>([]);
   const [allBoards, setAllBoards] = useState<Board[]>([]);
   const [allNodes, setAllNodes] = useState<CanvasNode[]>([]);
   const [allConnectors, setAllConnectors] = useState<BoardConnector[]>([]);
@@ -100,11 +159,13 @@ export function App() {
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('SELECT');
   const [viewMode, setViewMode] = useState<BoardViewMode>('CANVAS');
-  const [penColor, setPenColor] = useState('#38BDF8');
+  const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('BEZIER');
+  const [penColor, setPenColor] = useState('#FA7811');
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
   const [spotlightNodeId, setSpotlightNodeId] = useState<string | null>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
+  const [showShapeDrawer, setShowShapeDrawer] = useState(true);
 
   // Modals & side panels
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
@@ -117,8 +178,9 @@ export function App() {
   const [showAiChat, setShowAiChat] = useState(false);
   const [showBacklinks, setShowBacklinks] = useState(false);
   const [linkPickerNodeId, setLinkPickerNodeId] = useState<string | null>(null);
-  const [showShapeMenu, setShowShapeMenu] = useState(false);
-  const [renamingBoardId, setRenamingBoardId] = useState<string | null>(null);
+  const [showShareDialog, setShowShareDialog] = useState(false);
+  const [editingDocTitle, setEditingDocTitle] = useState(false);
+  const [docTitleDraft, setDocTitleDraft] = useState('');
 
   // Presentation mode
   const [presentationActive, setPresentationActive] = useState(false);
@@ -138,7 +200,6 @@ export function App() {
   const [aiBusy, setAiBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Undo/Redo per board
   const undoMapRef = useRef<Map<string, SnapshotPayload[]>>(new Map());
   const redoMapRef = useRef<Map<string, SnapshotPayload[]>>(new Map());
   const [undoTick, setUndoTick] = useState(0);
@@ -153,61 +214,83 @@ export function App() {
     }, 3200);
   }, []);
 
-  // Bootstrap from IndexedDB
+  const navigate = useCallback((next: AppRoute) => {
+    setRoute(next);
+    if (next.view === 'landing') window.location.hash = '#/landing';
+    else if (next.view === 'login') window.location.hash = '#/login';
+    else if (next.view === 'home') window.location.hash = `#/home?folder_id=${next.folderId}`;
+    else if (next.view === 'document') window.location.hash = `#/document/${next.documentId}`;
+  }, []);
+
+  const reloadWorkspaceData = useCallback(async () => {
+    const [fList, bList, nList, cList, sList, lList, snapList] = await Promise.all([
+      dbStore.getAllFolders(),
+      dbStore.getAllBoards(),
+      dbStore.getAllNodes(),
+      dbStore.getAllConnectors(),
+      dbStore.getAllStrokes(),
+      dbStore.getAllLinks(),
+      dbStore.getAllSnapshots(),
+    ]);
+    bList.sort((a, b) => a.createdAt - b.createdAt);
+    setFolders(fList);
+    setAllBoards(bList);
+    setAllNodes(nList);
+    setAllConnectors(cList);
+    setAllStrokes(sList);
+    setNodeLinks(lList);
+    setAllSnapshots(snapList);
+    return { bList, nList };
+  }, []);
+
+  // Bootstrap app
   useEffect(() => {
     (async () => {
-      let boards = await dbStore.getAllBoards();
-      let nodes = await dbStore.getAllNodes();
-      let conns = await dbStore.getAllConnectors();
-      let strokes = await dbStore.getAllStrokes();
-      const links = await dbStore.getAllLinks();
-      const snaps = await dbStore.getAllSnapshots();
-      const savedTheme = await dbStore.getPref<boolean>('darkTheme');
-      const savedAi = await dbStore.getPref<AiSettings>('aiSettings');
-
-      if (boards.length === 0) {
-        const now = Date.now();
-        const b: Board = {
-          id: uid(),
-          title: 'Main Workspace',
-          parentBoardId: null,
-          parentNodeId: null,
-          viewportX: 0,
-          viewportY: 0,
-          viewportZoom: 1,
-          createdAt: now,
-          updatedAt: now,
-        };
-        const welcome = createWelcomeBoard(b.id, now);
-        await dbStore.saveBoard(b);
-        await dbStore.replaceBoardContent(b.id, welcome.nodes, welcome.connectors, welcome.strokes);
-        boards = [b];
-        nodes = welcome.nodes;
-        conns = welcome.connectors;
-        strokes = welcome.strokes;
-      }
-
+      const [user, savedTheme, savedAi] = await Promise.all([
+        getActiveSessionUser(),
+        dbStore.getPref<boolean>('darkTheme'),
+        dbStore.getPref<AiSettings>('aiSettings'),
+      ]);
       if (savedTheme !== undefined) setDarkTheme(savedTheme);
       if (savedAi) setAiSettings(savedAi);
 
-      boards.sort((a, b) => a.createdAt - b.createdAt);
-      setAllBoards(boards);
-      setAllNodes(nodes);
-      setAllConnectors(conns);
-      setAllStrokes(strokes);
-      setNodeLinks(links);
-      setAllSnapshots(snaps);
-
-      const first = boards.find((b) => !b.parentBoardId) ?? boards[0];
-      setActiveBoardId(first.id);
-      setPan({ x: first.viewportX, y: first.viewportY });
-      setZoom(first.viewportZoom || 1);
+      const { bList } = await reloadWorkspaceData();
+      setCurrentUser(user);
+      const initialRoute = parseHashRoute(Boolean(user));
+      setRoute(initialRoute);
+      if (initialRoute.view === 'document') {
+        const doc = bList.find((b) => b.id === initialRoute.documentId);
+        if (doc) {
+          setActiveBoardId(doc.id);
+          setPan({ x: doc.viewportX, y: doc.viewportY });
+          setZoom(doc.viewportZoom || 1);
+        } else if (user) {
+          navigate({ view: 'home', folderId: 'recent' });
+        }
+      }
       setReady(true);
     })();
-  }, []);
+  }, [reloadWorkspaceData, navigate]);
+
+  // Listen to browser hash back/forward
+  useEffect(() => {
+    const onHash = () => {
+      const next = parseHashRoute(Boolean(currentUser));
+      setRoute(next);
+      if (next.view === 'document') {
+        const doc = allBoards.find((b) => b.id === next.documentId);
+        if (doc) {
+          setActiveBoardId(doc.id);
+          setPan({ x: doc.viewportX, y: doc.viewportY });
+          setZoom(doc.viewportZoom || 1);
+        }
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, [currentUser, allBoards]);
 
   const activeBoard = useMemo(() => allBoards.find((b) => b.id === activeBoardId) ?? null, [allBoards, activeBoardId]);
-  const topLevelBoards = useMemo(() => allBoards.filter((b) => !b.parentBoardId), [allBoards]);
   const boardNodes = useMemo(() => allNodes.filter((n) => n.boardId === activeBoardId), [allNodes, activeBoardId]);
   const boardConnectors = useMemo(() => allConnectors.filter((c) => c.boardId === activeBoardId), [allConnectors, activeBoardId]);
   const boardStrokes = useMemo(() => allStrokes.filter((s) => s.boardId === activeBoardId), [allStrokes, activeBoardId]);
@@ -215,6 +298,22 @@ export function App() {
     () => allSnapshots.filter((s) => s.boardId === activeBoardId).sort((a, b) => b.createdAt - a.createdAt),
     [allSnapshots, activeBoardId]
   );
+
+  // Root document & its multi-page tabs (Page 1, Page 2, ...)
+  const rootDocument = useMemo(() => {
+    const byId = new Map(allBoards.map((b) => [b.id, b]));
+    let cur = activeBoard;
+    while (cur?.parentBoardId) {
+      cur = byId.get(cur.parentBoardId) ?? null;
+    }
+    return cur;
+  }, [allBoards, activeBoard]);
+
+  const documentPages = useMemo(() => {
+    if (!rootDocument) return [];
+    const childPages = allBoards.filter((b) => b.parentBoardId === rootDocument.id && !b.parentNodeId);
+    return [rootDocument, ...childPages];
+  }, [allBoards, rootDocument]);
 
   const breadcrumbs = useMemo(() => {
     const byId = new Map(allBoards.map((b) => [b.id, b]));
@@ -242,15 +341,12 @@ export function App() {
     setUndoTick((t) => t + 1);
   }, [activeBoardId, currentPayload]);
 
-  const applyBoardPayload = useCallback(
-    async (boardId: string, payload: SnapshotPayload) => {
-      await dbStore.replaceBoardContent(boardId, payload.nodes, payload.connectors, payload.strokes);
-      setAllNodes((prev) => [...prev.filter((n) => n.boardId !== boardId), ...payload.nodes]);
-      setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== boardId), ...payload.connectors]);
-      setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== boardId), ...payload.strokes]);
-    },
-    []
-  );
+  const applyBoardPayload = useCallback(async (boardId: string, payload: SnapshotPayload) => {
+    await dbStore.replaceBoardContent(boardId, payload.nodes, payload.connectors, payload.strokes);
+    setAllNodes((prev) => [...prev.filter((n) => n.boardId !== boardId), ...payload.nodes]);
+    setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== boardId), ...payload.connectors]);
+    setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== boardId), ...payload.strokes]);
+  }, []);
 
   const handleUndo = useCallback(async () => {
     const stack = undoMapRef.current.get(activeBoardId);
@@ -277,7 +373,13 @@ export function App() {
   const commitViewport = useCallback(
     async (nextPan = pan, nextZoom = zoom) => {
       if (!activeBoard) return;
-      const updated = { ...activeBoard, viewportX: nextPan.x, viewportY: nextPan.y, viewportZoom: nextZoom, updatedAt: Date.now() };
+      const updated = {
+        ...activeBoard,
+        viewportX: nextPan.x,
+        viewportY: nextPan.y,
+        viewportZoom: nextZoom,
+        updatedAt: Date.now(),
+      };
       setAllBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       await dbStore.saveBoard(updated);
     },
@@ -286,8 +388,8 @@ export function App() {
 
   const focusOnNode = useCallback(
     (node: CanvasNode, targetZoom = 1) => {
-      const vw = window.innerWidth - (showBacklinks ? 304 : 0) - (showAiChat ? 320 : 0);
-      const vh = window.innerHeight - 96;
+      const vw = window.innerWidth - (showShapeDrawer ? 224 : 0) - (showBacklinks ? 304 : 0) - (showAiChat ? 320 : 0);
+      const vh = window.innerHeight - 130;
       const nz = Math.min(2, Math.max(0.25, targetZoom));
       const nx = vw / 2 - (node.x + node.width / 2) * nz;
       const ny = vh / 2 - (node.y + node.height / 2) * nz;
@@ -295,14 +397,18 @@ export function App() {
       setPan({ x: nx, y: ny });
       void commitViewport({ x: nx, y: ny }, nz);
     },
-    [showBacklinks, showAiChat, commitViewport]
+    [showShapeDrawer, showBacklinks, showAiChat, commitViewport]
   );
 
-  const openBoard = useCallback(
-    (boardId: string, focusNodeId?: string) => {
-      void commitViewport();
+  const openDocument = useCallback(
+    async (boardId: string, options?: { focusNodeId?: string; openAi?: boolean }) => {
+      if (activeBoardId) await commitViewport();
       const b = allBoards.find((x) => x.id === boardId);
       if (!b) return;
+      const touched = { ...b, lastOpenedAt: Date.now() };
+      setAllBoards((prev) => prev.map((x) => (x.id === touched.id ? touched : x)));
+      await dbStore.saveBoard(touched);
+
       setActiveBoardId(b.id);
       setSelectedNodeIds(new Set());
       setSelectedConnectorId(null);
@@ -310,15 +416,111 @@ export function App() {
       setEditingNodeId(null);
       setPan({ x: b.viewportX, y: b.viewportY });
       setZoom(b.viewportZoom || 1);
-      if (focusNodeId) {
-        const target = allNodes.find((n) => n.id === focusNodeId);
+      navigate({ view: 'document', documentId: b.id });
+
+      if (options?.openAi) {
+        setShowAiChat(true);
+        if (aiSettings.mode === 'DISABLED') setShowAiSettings(true);
+      }
+      if (options?.focusNodeId) {
+        const target = allNodes.find((n) => n.id === options.focusNodeId);
         if (target) {
           setSelectedNodeIds(new Set([target.id]));
-          setTimeout(() => focusOnNode(target, 1.0), 30);
+          setTimeout(() => focusOnNode(target, 1.0), 40);
         }
       }
     },
-    [allBoards, allNodes, commitViewport, focusOnNode]
+    [activeBoardId, allBoards, allNodes, aiSettings.mode, commitViewport, focusOnNode, navigate]
+  );
+
+  const createBlankBoard = useCallback(
+    async (folderId?: string | null, openAiOnLaunch = false) => {
+      if (!currentUser) return;
+      const now = Date.now();
+      const nb: Board = {
+        id: uid(),
+        ownerId: currentUser.id,
+        title: 'Blank document',
+        folderId: folderId ?? null,
+        parentBoardId: null,
+        parentNodeId: null,
+        starred: false,
+        trashed: false,
+        shared: false,
+        joinCode: generateJoinCode(),
+        workspace: currentUser.workspaceName,
+        viewportX: 0,
+        viewportY: 0,
+        viewportZoom: 1,
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+      };
+      await dbStore.saveBoard(nb);
+      setAllBoards((prev) => [...prev, nb]);
+      setActiveBoardId(nb.id);
+      setPan({ x: 0, y: 0 });
+      setZoom(1);
+      navigate({ view: 'document', documentId: nb.id });
+      if (openAiOnLaunch) {
+        setShowAiChat(true);
+        if (aiSettings.mode === 'DISABLED') setShowAiSettings(true);
+      }
+    },
+    [currentUser, aiSettings.mode, navigate]
+  );
+
+  const createFromTemplate = useCallback(
+    async (spec: StarterTemplate, ownerIdOverride?: string) => {
+      const ownerId = ownerIdOverride ?? currentUser?.id;
+      if (!ownerId) return;
+      const now = Date.now();
+      const b: Board = {
+        id: uid(),
+        ownerId,
+        title: spec.name,
+        folderId: null,
+        parentBoardId: null,
+        parentNodeId: null,
+        starred: false,
+        trashed: false,
+        shared: false,
+        joinCode: generateJoinCode(),
+        workspace: currentUser?.workspaceName ?? 'Personal Workspace',
+        viewportX: 0,
+        viewportY: 0,
+        viewportZoom: 1,
+        createdAt: now,
+        updatedAt: now,
+        lastOpenedAt: now,
+      };
+      const payload = spec.build(b.id, now);
+      await dbStore.saveBoard(b);
+      await dbStore.replaceBoardContent(b.id, payload.nodes, payload.connectors, payload.strokes);
+      await reloadWorkspaceData();
+      setActiveBoardId(b.id);
+      setPan({ x: 0, y: 0 });
+      setZoom(1);
+      navigate({ view: 'document', documentId: b.id });
+    },
+    [currentUser, reloadWorkspaceData, navigate]
+  );
+
+  const handleAuthenticated = useCallback(
+    async (user: UserAccount) => {
+      setCurrentUser(user);
+      await reloadWorkspaceData();
+      if (pendingTemplateId) {
+        const tpl = STARTER_TEMPLATES.find((t) => t.id === pendingTemplateId);
+        setPendingTemplateId(null);
+        if (tpl) {
+          await createFromTemplate(tpl, user.id);
+          return;
+        }
+      }
+      navigate({ view: 'home', folderId: 'recent' });
+    },
+    [pendingTemplateId, reloadWorkspaceData, createFromTemplate, navigate]
   );
 
   const fitToScreen = useCallback(() => {
@@ -331,39 +533,39 @@ export function App() {
     const minY = Math.min(...boardNodes.map((n) => n.y)) - 80;
     const maxX = Math.max(...boardNodes.map((n) => n.x + n.width)) + 80;
     const maxY = Math.max(...boardNodes.map((n) => n.y + n.height)) + 80;
-    const vw = window.innerWidth - 100;
-    const vh = window.innerHeight - 140;
-    const nz = Math.min(1.4, Math.max(0.05, Math.min(vw / Math.max(200, maxX - minX), vh / Math.max(200, maxY - minY))));
-    const nx = vw / 2 - ((minX + maxX) / 2) * nz + 40;
+    const vw = window.innerWidth - (showShapeDrawer ? 280 : 80);
+    const vh = window.innerHeight - 170;
+    const nz = Math.min(1.3, Math.max(0.05, Math.min(vw / Math.max(200, maxX - minX), vh / Math.max(200, maxY - minY))));
+    const nx = vw / 2 - ((minX + maxX) / 2) * nz;
     const ny = vh / 2 - ((minY + maxY) / 2) * nz;
     setZoom(nz);
     setPan({ x: nx, y: ny });
     void commitViewport({ x: nx, y: ny }, nz);
-  }, [boardNodes, commitViewport]);
+  }, [boardNodes, showShapeDrawer, commitViewport]);
 
   const viewportCenterWorld = useCallback(() => {
-    const vw = window.innerWidth / 2;
-    const vh = window.innerHeight / 2;
+    const vw = (window.innerWidth - (showShapeDrawer ? 240 : 60)) / 2;
+    const vh = (window.innerHeight - 120) / 2;
     return { x: (vw - pan.x) / zoom, y: (vh - pan.y) / zoom };
-  }, [pan, zoom]);
+  }, [pan, zoom, showShapeDrawer]);
 
   const addNode = useCallback(
     async (partial: Partial<CanvasNode> & { type: CanvasNode['type'] }) => {
       pushUndo();
       const c = viewportCenterWorld();
       const now = Date.now();
-      const w = partial.width ?? 270;
-      const h = partial.height ?? 175;
+      const w = partial.width ?? 220;
+      const h = partial.height ?? 130;
       const node: CanvasNode = {
         id: uid(),
         boardId: activeBoardId,
-        title: 'New Note',
+        title: 'New Node',
         content: '',
         x: Math.round((partial.x ?? c.x - w / 2) / 20) * 20,
         y: Math.round((partial.y ?? c.y - h / 2) / 20) * 20,
         width: w,
         height: h,
-        colorHex: '#F59E0B',
+        colorHex: '#FA7811',
         tags: [],
         checklist: [],
         mediaId: null,
@@ -375,7 +577,7 @@ export function App() {
         subBoardId: null,
         kanbanStatus: 'NONE',
         slideOrder: null,
-        zIndex: (boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0)) + 1,
+        zIndex: boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0) + 1,
         createdAt: now,
         updatedAt: now,
         ...partial,
@@ -418,7 +620,7 @@ export function App() {
             mediaId,
             width: 280,
             height: 230,
-            colorHex: '#38BDF8',
+            colorHex: '#2888FA',
             x: worldPos ? worldPos.x + i * 30 : undefined,
             y: worldPos ? worldPos.y + i * 30 : undefined,
           });
@@ -442,7 +644,7 @@ export function App() {
       }
       showToast('No image found in clipboard');
     } catch {
-      showToast('Use Ctrl+V directly on the canvas to paste clipboard images');
+      showToast('Use Ctrl+V directly on canvas to paste images');
     }
   }, [handleFilesAdded, showToast]);
 
@@ -526,7 +728,7 @@ export function App() {
     async (kind: TransformKind) => {
       const selected = boardNodes.filter((n) => selectedNodeIds.has(n.id));
       if (selected.length < 2) {
-        showToast('Select at least 2 cards to transform');
+        showToast('Select at least 2 shapes/cards to transform');
         return;
       }
       await createSnapshot(`Before ${kind.toLowerCase().replace('_', ' ')}`);
@@ -534,7 +736,6 @@ export function App() {
 
       let workingNodes = selected;
       let edgeLabels = new Map<string, string>();
-
       if (aiSettings.mode !== 'DISABLED' && kind !== 'PRESENTATION') {
         setAiBusy(true);
         try {
@@ -545,7 +746,7 @@ export function App() {
             workingNodes = selected.map((n) => ({ ...n, title: titleMap.get(n.id) || n.title }));
           }
         } catch {
-          // Graceful fallback to deterministic offline transform
+          // fallback offline
         } finally {
           setAiBusy(false);
         }
@@ -564,7 +765,6 @@ export function App() {
       }
 
       await applyBoardPayload(activeBoardId, { nodes: nextNodes, connectors: nextConns, strokes: boardStrokes });
-
       if (kind === 'PRESENTATION' && res.orderedSlideNodeIds.length > 0) {
         setPresentationSlideIds(res.orderedSlideNodeIds);
         setPresentationIndex(0);
@@ -573,7 +773,7 @@ export function App() {
         if (first) focusOnNode(first, 1.15);
       } else {
         setTimeout(() => fitToScreen(), 20);
-        showToast(`Transformed ${res.updatedNodes.length} cards`);
+        showToast(`Transformed ${res.updatedNodes.length} items`);
       }
     },
     [
@@ -592,15 +792,16 @@ export function App() {
     ]
   );
 
-  // Global keyboard shortcuts + Ctrl+V clipboard paste
+  // Global keyboard shortcuts (only active in Document Editor)
   useEffect(() => {
+    if (route.view !== 'document') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
         setIsSpacePressed(true);
       }
       const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       const modalOpen = Boolean(
-        editingNodeId || showSearch || showTemplates || showSnapshots || showExport || showAiSettings || fullscreenPdfNodeId
+        editingNodeId || showSearch || showTemplates || showSnapshots || showExport || showAiSettings || fullscreenPdfNodeId || showShareDialog
       );
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -635,11 +836,9 @@ export function App() {
         if (node) focusOnNode(node, 1.15);
       }
     };
-
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setIsSpacePressed(false);
     };
-
     const onPaste = (e: ClipboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       const items = e.clipboardData?.items;
@@ -661,6 +860,7 @@ export function App() {
       window.removeEventListener('paste', onPaste);
     };
   }, [
+    route.view,
     editingNodeId,
     showSearch,
     showTemplates,
@@ -668,6 +868,7 @@ export function App() {
     showExport,
     showAiSettings,
     fullscreenPdfNodeId,
+    showShareDialog,
     presentationActive,
     presentationIndex,
     presentationSlideIds,
@@ -681,19 +882,185 @@ export function App() {
 
   if (!ready) {
     return (
-      <div className="w-full h-full bg-[#1E1F22] text-slate-200 flex items-center justify-center text-sm font-semibold">
-        Loading AtlasBoard...
+      <div className="w-full h-full bg-[#FAFBFC] text-[#282C33] flex items-center justify-center text-sm font-semibold">
+        Loading Lucidchart Workspace...
       </div>
     );
   }
 
+  // Route 1: Landing Page (lucid.co/lucidchart)
+  if (route.view === 'landing') {
+    return (
+      <LandingPage
+        onGoLogin={() => navigate({ view: 'login' })}
+        onQuickProviderLogin={async (provider: AuthProviderKind) => {
+          const user = await loginOrRegisterWithProvider({ provider, rememberMe: true });
+          await handleAuthenticated(user);
+        }}
+        onOpenTemplateAfterAuth={(templateId) => {
+          setPendingTemplateId(templateId);
+          if (currentUser) {
+            const tpl = STARTER_TEMPLATES.find((t) => t.id === templateId);
+            if (tpl) void createFromTemplate(tpl);
+          } else {
+            navigate({ view: 'login' });
+          }
+        }}
+      />
+    );
+  }
+
+  // Route 2: Login / Sign-up (lucid.app/users/login)
+  if (route.view === 'login' || !currentUser) {
+    return (
+      <AuthScreen
+        onAuthenticated={(user) => void handleAuthenticated(user)}
+        onJoinCodeSubmit={async (code) => {
+          const target = allBoards.find((b) => b.joinCode === code && !b.trashed);
+          if (!target) return false;
+          const guest = await loginOrRegisterWithProvider({ provider: 'sso', rememberMe: true });
+          setCurrentUser(guest);
+          await reloadWorkspaceData();
+          await openDocument(target.id);
+          return true;
+        }}
+        onBackToLanding={() => navigate({ view: 'landing' })}
+      />
+    );
+  }
+
+  // Route 3: Documents Home (lucid.app/documents#/home?folder_id=recent)
+  if (route.view === 'home') {
+    return (
+      <DocumentsHome
+        user={currentUser}
+        activeFolder={route.folderId}
+        folders={folders}
+        boards={allBoards}
+        allNodes={allNodes}
+        allConnectors={allConnectors}
+        onSelectFolder={(folderId) => navigate({ view: 'home', folderId })}
+        onOpenBoard={(id, openAi) => void openDocument(id, { openAi })}
+        onCreateBlankBoard={(folderId, openAi) => void createBlankBoard(folderId, openAi)}
+        onCreateFromTemplate={(tpl) => void createFromTemplate(tpl)}
+        onCreateFolder={async (name) => {
+          const f: Folder = {
+            id: uid(),
+            ownerId: currentUser.id,
+            name,
+            parentId: null,
+            colorHex: '#FA7811',
+            createdAt: Date.now(),
+          };
+          await dbStore.saveFolder(f);
+          setFolders((p) => [...p, f]);
+        }}
+        onDeleteFolder={async (folderId) => {
+          await dbStore.deleteFolder(folderId);
+          setFolders((p) => p.filter((f) => f.id !== folderId));
+          if (route.folderId === folderId) navigate({ view: 'home', folderId: 'my-documents' });
+        }}
+        onRenameBoard={async (boardId, newTitle) => {
+          const b = allBoards.find((x) => x.id === boardId);
+          if (!b) return;
+          const u = { ...b, title: newTitle, updatedAt: Date.now() };
+          await dbStore.saveBoard(u);
+          setAllBoards((p) => p.map((x) => (x.id === boardId ? u : x)));
+        }}
+        onToggleStar={async (boardId) => {
+          const b = allBoards.find((x) => x.id === boardId);
+          if (!b) return;
+          const u = { ...b, starred: !b.starred };
+          await dbStore.saveBoard(u);
+          setAllBoards((p) => p.map((x) => (x.id === boardId ? u : x)));
+        }}
+        onDuplicateBoard={async (boardId) => {
+          const orig = allBoards.find((x) => x.id === boardId);
+          if (!orig) return;
+          const now = Date.now();
+          const newId = uid();
+          const copyBoard: Board = {
+            ...orig,
+            id: newId,
+            title: `${orig.title} (Copy)`,
+            joinCode: generateJoinCode(),
+            createdAt: now,
+            updatedAt: now,
+          };
+          const nodeIdMap = new Map<string, string>();
+          const origNodes = allNodes.filter((n) => n.boardId === boardId);
+          const copiedNodes = origNodes.map((n) => {
+            const nid = uid();
+            nodeIdMap.set(n.id, nid);
+            return { ...n, id: nid, boardId: newId, createdAt: now, updatedAt: now };
+          });
+          const copiedConns = allConnectors
+            .filter((c) => c.boardId === boardId)
+            .map((c) => ({
+              ...c,
+              id: uid(),
+              boardId: newId,
+              fromNodeId: nodeIdMap.get(c.fromNodeId) ?? c.fromNodeId,
+              toNodeId: nodeIdMap.get(c.toNodeId) ?? c.toNodeId,
+            }));
+          await dbStore.saveBoard(copyBoard);
+          await dbStore.replaceBoardContent(newId, copiedNodes, copiedConns, []);
+          await reloadWorkspaceData();
+        }}
+        onMoveBoardToFolder={async (boardId, folderId) => {
+          const b = allBoards.find((x) => x.id === boardId);
+          if (!b) return;
+          const u = { ...b, folderId, updatedAt: Date.now() };
+          await dbStore.saveBoard(u);
+          setAllBoards((p) => p.map((x) => (x.id === boardId ? u : x)));
+        }}
+        onTrashBoard={async (boardId, trashed) => {
+          const b = allBoards.find((x) => x.id === boardId);
+          if (!b) return;
+          const u = { ...b, trashed, updatedAt: Date.now() };
+          await dbStore.saveBoard(u);
+          setAllBoards((p) => p.map((x) => (x.id === boardId ? u : x)));
+        }}
+        onDeleteBoardForever={async (boardId) => {
+          await dbStore.deleteBoard(boardId);
+          await reloadWorkspaceData();
+        }}
+        onImportAtlas={async (file) => {
+          const imported = await importBoardFromAtlasZip(file);
+          if (imported) {
+            const u = { ...imported, ownerId: currentUser.id };
+            await dbStore.saveBoard(u);
+            await reloadWorkspaceData();
+            await openDocument(u.id);
+          }
+        }}
+        onSwitchWorkspace={async (ws) => {
+          const u = { ...currentUser, workspaceName: ws };
+          await dbStore.saveUser(u);
+          setCurrentUser(u);
+        }}
+        onLogout={() => {
+          clearSession();
+          setCurrentUser(null);
+          navigate({ view: 'login' });
+        }}
+      />
+    );
+  }
+
+  // Route 4: Lucidchart-Exact Diagramming Editor (#/document/:id)
   const aiActive = aiSettings.mode !== 'DISABLED';
   const canUndo = (undoMapRef.current.get(activeBoardId)?.length ?? 0) > 0 && undoTick >= 0;
   const canRedo = (redoMapRef.current.get(activeBoardId)?.length ?? 0) > 0 && undoTick >= 0;
+  const userInitials = currentUser.name
+    .split(' ')
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
 
   return (
-    <div className={`w-full h-full flex flex-col overflow-hidden ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#F4F6FA] text-slate-900'}`}>
-      {/* Hidden File Pickers */}
+    <div className={`w-full h-full flex flex-col overflow-hidden ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#FAFBFC] text-[#282C33]'}`}>
       <input
         ref={imageInputRef}
         type="file"
@@ -716,181 +1083,228 @@ export function App() {
         }}
       />
 
-      {/* Top Browser-Style Tabs + Toolbar */}
+      {/* Top Lucidchart Editor Header + Formatting Bar */}
       {!presentationActive && (
-        <header className={`border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-slate-200'}`}>
-          <div className="flex items-center gap-1.5 px-3 py-1.5 overflow-x-auto border-b border-slate-600/20">
-            <div className="flex items-center gap-1.5 mr-2 shrink-0">
-              <img src="/atlasboard.png" alt="AtlasBoard" className="w-5 h-5 rounded" />
-              <span className="font-extrabold text-sm text-sky-400">AtlasBoard</span>
+        <header className={`border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+          {/* Top Document Bar */}
+          <div className="h-12 px-3 flex items-center justify-between gap-3 border-b border-slate-500/15">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <button
+                onClick={() => {
+                  void commitViewport();
+                  navigate({ view: 'home', folderId: 'recent' });
+                }}
+                className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center gap-1.5 text-xs font-semibold"
+                title="Back to Documents Home"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <LucidProductMark size={20} />
+              </button>
+
+              {editingDocTitle && activeBoard ? (
+                <input
+                  autoFocus
+                  value={docTitleDraft}
+                  onChange={(e) => setDocTitleDraft(e.target.value)}
+                  onBlur={async () => {
+                    if (docTitleDraft.trim()) {
+                      const u = { ...activeBoard, title: docTitleDraft.trim(), updatedAt: Date.now() };
+                      await dbStore.saveBoard(u);
+                      setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
+                    }
+                    setEditingDocTitle(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                  }}
+                  className="px-2 py-0.5 rounded border border-sky-400 bg-transparent text-sm font-bold outline-none"
+                />
+              ) : (
+                <button
+                  onClick={() => {
+                    if (!activeBoard) return;
+                    setDocTitleDraft(activeBoard.title);
+                    setEditingDocTitle(true);
+                  }}
+                  className="font-bold text-sm truncate hover:underline"
+                  title="Click to rename document"
+                >
+                  {activeBoard?.title ?? 'Blank document'}
+                </button>
+              )}
+
+              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 text-[10px] font-bold">
+                <Check className="w-3 h-3" /> Saved
+              </span>
             </div>
 
-            {topLevelBoards.map((b) => {
-              const active = activeBoardId === b.id || breadcrumbs[0]?.id === b.id;
-              return (
-                <div
-                  key={b.id}
-                  onClick={() => openBoard(b.id)}
-                  onDoubleClick={() => setRenamingBoardId(b.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs cursor-pointer shrink-0 border ${
-                    active
-                      ? darkTheme
-                        ? 'bg-[#2B2D31] border-sky-400/60 font-semibold'
-                        : 'bg-slate-100 border-blue-500 font-semibold'
-                      : 'border-transparent opacity-70 hover:opacity-100'
+            <div className="flex items-center gap-1.5 text-xs">
+              {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
+                <button
+                  key={vm}
+                  onClick={() => setViewMode(vm)}
+                  className={`hidden md:inline-flex px-2.5 py-1 rounded-lg font-medium ${
+                    viewMode === vm ? 'bg-[#282C33] text-white font-bold' : 'hover:bg-slate-500/15'
                   }`}
                 >
-                  <span>{b.title}</span>
-                  {topLevelBoards.length > 1 && (
-                    <button
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        await dbStore.deleteBoard(b.id);
-                        const rem = allBoards.filter((x) => x.id !== b.id);
-                        setAllBoards(rem);
-                        if (activeBoardId === b.id && rem[0]) openBoard(rem[0].id);
-                      }}
-                      className="opacity-60 hover:opacity-100"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
+                  {vm[0] + vm.slice(1).toLowerCase()}
+                </button>
+              ))}
 
-            <button
-              onClick={async () => {
-                const now = Date.now();
-                const nb: Board = {
-                  id: uid(),
-                  title: `Board ${topLevelBoards.length + 1}`,
-                  parentBoardId: null,
-                  parentNodeId: null,
-                  viewportX: 0,
-                  viewportY: 0,
-                  viewportZoom: 1,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                await dbStore.saveBoard(nb);
-                setAllBoards((prev) => [...prev, nb]);
-                setActiveBoardId(nb.id);
-                setPan({ x: 0, y: 0 });
-                setZoom(1);
-              }}
-              className="p-1 rounded-lg hover:bg-slate-500/20"
-              title="New Board Tab"
-            >
-              <Plus className="w-4 h-4" />
-            </button>
+              <button
+                onClick={() => setShowShareDialog(true)}
+                className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
+              >
+                <Share2 className="w-3.5 h-3.5" /> Share
+              </button>
+
+              <button
+                onClick={() => {
+                  const ordered = [...boardNodes].sort(
+                    (a, b) => (a.slideOrder ?? 9999) - (b.slideOrder ?? 9999) || a.y - b.y || a.x - b.x
+                  );
+                  if (!ordered.length) return;
+                  setPresentationSlideIds(ordered.map((n) => n.id));
+                  setPresentationIndex(0);
+                  setPresentationActive(true);
+                  focusOnNode(ordered[0], 1.15);
+                }}
+                className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                title="Present"
+              >
+                <Presentation className="w-4 h-4" />
+              </button>
+
+              <span
+                style={{ backgroundColor: currentUser.avatarColor }}
+                className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center ml-1"
+                title={`${currentUser.name} (${currentUser.email})`}
+              >
+                {userInitials}
+              </span>
+              <button
+                onClick={() => {
+                  clearSession();
+                  setCurrentUser(null);
+                  navigate({ view: 'login' });
+                }}
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500"
+                title="Log out"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 px-3 py-1.5 overflow-x-auto text-xs">
-            <button onClick={() => void handleUndo()} disabled={!canUndo} className="p-1.5 rounded-lg hover:bg-slate-500/20 disabled:opacity-30" title="Undo (Ctrl+Z)">
+          {/* Formatting & Actions Toolbar */}
+          <div className="h-10 px-3 flex items-center gap-1.5 overflow-x-auto text-xs">
+            <button onClick={() => void handleUndo()} disabled={!canUndo} className="p-1.5 rounded hover:bg-slate-500/15 disabled:opacity-30" title="Undo (Ctrl+Z)">
               <Undo2 className="w-4 h-4" />
             </button>
-            <button onClick={() => void handleRedo()} disabled={!canRedo} className="p-1.5 rounded-lg hover:bg-slate-500/20 disabled:opacity-30" title="Redo (Ctrl+Y)">
+            <button onClick={() => void handleRedo()} disabled={!canRedo} className="p-1.5 rounded hover:bg-slate-500/15 disabled:opacity-30" title="Redo (Ctrl+Y)">
               <Redo2 className="w-4 h-4" />
             </button>
 
-            <div className="w-px h-5 bg-slate-600/30 mx-1" />
+            <div className="w-px h-5 bg-slate-400/30 mx-1" />
 
-            {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
-              <button
-                key={vm}
-                onClick={() => setViewMode(vm)}
-                className={`px-2.5 py-1 rounded-lg font-medium ${
-                  viewMode === vm ? 'bg-sky-500 text-slate-950 font-bold' : 'hover:bg-slate-500/20'
-                }`}
-              >
-                {vm[0] + vm.slice(1).toLowerCase()}
-              </button>
-            ))}
+            {/* Quick Fill Color Swatches for selected nodes */}
+            <div className="flex items-center gap-1">
+              {CARD_PALETTE.slice(0, 6).map((c) => (
+                <button
+                  key={c.hex}
+                  onClick={async () => {
+                    if (selectedNodeIds.size === 0) {
+                      setPenColor(c.hex);
+                      return;
+                    }
+                    pushUndo();
+                    const updated = boardNodes.map((n) =>
+                      selectedNodeIds.has(n.id) ? { ...n, colorHex: c.hex, updatedAt: Date.now() } : n
+                    );
+                    setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                    await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+                  }}
+                  style={{ backgroundColor: c.hex }}
+                  className="w-4 h-4 rounded-full border border-black/15 hover:scale-125 transition-transform"
+                  title={`Color: ${c.name}`}
+                />
+              ))}
+            </div>
 
-            <div className="w-px h-5 bg-slate-600/30 mx-1" />
+            <div className="w-px h-5 bg-slate-400/30 mx-1" />
 
-            <button onClick={() => setShowSearch(true)} className="p-1.5 rounded-lg hover:bg-slate-500/20" title="Search (Ctrl+F)">
-              <Search className="w-4 h-4" />
-            </button>
-            <button
-              onClick={() => {
-                const ordered = [...boardNodes].sort(
-                  (a, b) => (a.slideOrder ?? 9999) - (b.slideOrder ?? 9999) || a.y - b.y || a.x - b.x
-                );
-                if (ordered.length === 0) return;
-                setPresentationSlideIds(ordered.map((n) => n.id));
-                setPresentationIndex(0);
-                setPresentationActive(true);
-                focusOnNode(ordered[0], 1.15);
-              }}
-              className="p-1.5 rounded-lg hover:bg-slate-500/20"
-              title="Presentation Mode"
+            <select
+              value={defaultConnectorStyle}
+              onChange={(e) => setDefaultConnectorStyle(e.target.value as ConnectorStyle)}
+              className="rounded border border-slate-400/35 bg-transparent px-2 py-0.5 text-[11px] font-medium outline-none"
+              title="Default Connector Line Style"
             >
-              <Presentation className="w-4 h-4" />
+              <option value="BEZIER" className="text-slate-900">Line: Curved</option>
+              <option value="ORTHOGONAL" className="text-slate-900">Line: Orthogonal</option>
+              <option value="STRAIGHT" className="text-slate-900">Line: Straight</option>
+            </select>
+
+            <div className="w-px h-5 bg-slate-400/30 mx-1" />
+
+            <button onClick={() => setShowSearch(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1" title="Search (Ctrl+F)">
+              <Search className="w-3.5 h-3.5" /> Find
             </button>
-            <button onClick={() => setShowTemplates(true)} className="p-1.5 rounded-lg hover:bg-slate-500/20" title="Templates">
-              <LayoutGrid className="w-4 h-4" />
+            <button onClick={() => setShowTemplates(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
+              <LayoutGrid className="w-3.5 h-3.5" /> Templates
             </button>
-            <button onClick={() => setShowSnapshots(true)} className="p-1.5 rounded-lg hover:bg-slate-500/20" title="Version Snapshots">
-              <History className="w-4 h-4" />
+            <button onClick={() => setShowSnapshots(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
+              <History className="w-3.5 h-3.5" /> History
             </button>
             <button
               onClick={() => setShowBacklinks((v) => !v)}
-              className={`p-1.5 rounded-lg hover:bg-slate-500/20 ${showBacklinks ? 'text-sky-400' : ''}`}
-              title="Backlinks"
+              className={`px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1 ${showBacklinks ? 'text-[#AB4200] font-bold' : ''}`}
             >
-              <Link2 className="w-4 h-4" />
+              <Link2 className="w-3.5 h-3.5" /> Links
             </button>
-            <button onClick={() => setShowExport(true)} className="p-1.5 rounded-lg hover:bg-slate-500/20" title="Backup & Export">
-              <Share2 className="w-4 h-4" />
+            <button onClick={() => setShowExport(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
+              Export
             </button>
+
             <button
               onClick={async () => {
                 const next = !darkTheme;
                 setDarkTheme(next);
                 await dbStore.setPref('darkTheme', next);
               }}
-              className="p-1.5 rounded-lg hover:bg-slate-500/20"
-              title="Toggle Light / Dark Grid"
+              className="p-1.5 rounded hover:bg-slate-500/15"
+              title="Toggle Light / Dark Canvas"
             >
-              {darkTheme ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+              {darkTheme ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </button>
 
-            <div className="ml-auto flex items-center gap-2">
+            <div className="ml-auto flex items-center gap-1.5">
               {aiActive && (
                 <button
                   onClick={() => setShowAiChat((v) => !v)}
-                  className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 font-semibold flex items-center gap-1"
+                  className="px-2.5 py-1 rounded bg-[#2888FA]/15 text-[#1071E5] font-bold flex items-center gap-1"
                 >
-                  <Sparkles className="w-3.5 h-3.5" /> Ask Board
+                  <Sparkles className="w-3.5 h-3.5" /> Lucid AI
                 </button>
               )}
               <button
                 onClick={() => setShowAiSettings(true)}
-                className="px-2.5 py-1 rounded-lg border border-slate-600/40 hover:border-sky-400 flex items-center gap-1.5 font-semibold"
+                className="px-2.5 py-1 rounded border border-slate-400/35 hover:border-[#FA7811] flex items-center gap-1 font-semibold"
               >
-                <BrainCircuit className="w-3.5 h-3.5 text-sky-400" />
-                {aiSettings.mode === 'DISABLED'
-                  ? 'AI: Offline'
-                  : aiSettings.mode === 'ON_DEVICE'
-                    ? 'AI: WebGPU'
-                    : aiSettings.mode === 'LOCAL_SERVER'
-                      ? 'AI: Server'
-                      : 'AI: BYO Key'}
+                <BrainCircuit className="w-3.5 h-3.5 text-[#2888FA]" />
+                {aiSettings.mode === 'DISABLED' ? 'AI: Off' : `AI: ${aiSettings.mode.replace('_', ' ')}`}
               </button>
             </div>
           </div>
 
           {breadcrumbs.length > 1 && (
-            <div className="flex items-center gap-1.5 px-3 py-1 text-xs border-t border-slate-600/20">
-              <span className="opacity-60">Sub-board:</span>
+            <div className="px-3 py-1 border-t border-slate-500/15 flex items-center gap-1.5 text-xs">
+              <span className="opacity-60">Path:</span>
               {breadcrumbs.map((b, i) => (
                 <React.Fragment key={b.id}>
                   {i > 0 && <span className="opacity-50">/</span>}
                   <button
-                    onClick={() => openBoard(b.id)}
-                    className={i === breadcrumbs.length - 1 ? 'font-bold' : 'text-sky-400 hover:underline'}
+                    onClick={() => void openDocument(b.id)}
+                    className={i === breadcrumbs.length - 1 ? 'font-bold' : 'text-[#AB4200] hover:underline'}
                   >
                     {b.title}
                   </button>
@@ -901,8 +1315,172 @@ export function App() {
         </header>
       )}
 
-      {/* Workspace Body */}
+      {/* Main Editor Body */}
       <div className="flex-1 min-h-0 flex relative">
+        {/* Left Vertical Tool Rail + Collapsible Shape Library */}
+        {viewMode === 'CANVAS' && !presentationActive && (
+          <div className="flex h-full shrink-0 z-30">
+            {/* Slim Vertical Tool Rail */}
+            <div className={`w-12 border-r py-2 flex flex-col items-center gap-1.5 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+              <button
+                onClick={() => setShowSearch(true)}
+                className="w-8 h-8 rounded-lg bg-[#282C33] text-white flex items-center justify-center"
+                title="Search Shapes & Cards (Ctrl+F)"
+              >
+                <Search className="w-4 h-4" />
+              </button>
+              <button
+                onClick={() => {
+                  if (aiActive) setShowAiChat((v) => !v);
+                  else setShowAiSettings(true);
+                }}
+                className="w-8 h-8 rounded-lg bg-[#2888FA]/15 text-[#2888FA] flex items-center justify-center hover:bg-[#2888FA]/25"
+                title="Lucid AI"
+              >
+                <Sparkles className="w-4 h-4" />
+              </button>
+
+              <hr className="w-6 border-slate-500/25 my-0.5" />
+
+              {[
+                { mode: 'SELECT' as CanvasToolMode, icon: MousePointer2, label: 'Select' },
+                { mode: 'PAN' as CanvasToolMode, icon: Hand, label: 'Pan (Space+Drag)' },
+                { mode: 'BOX_SELECT' as CanvasToolMode, icon: BoxSelect, label: 'Box Select' },
+                { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen' },
+                { mode: 'HIGHLIGHTER' as CanvasToolMode, icon: Highlighter, label: 'Highlighter' },
+              ].map((t) => (
+                <button
+                  key={t.mode}
+                  onClick={() => setToolMode(t.mode)}
+                  title={t.label}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                    toolMode === t.mode ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <t.icon className="w-4 h-4" />
+                </button>
+              ))}
+
+              {boardStrokes.length > 0 && (
+                <button
+                  onClick={async () => {
+                    pushUndo();
+                    await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
+                  }}
+                  title="Clear Freehand Ink"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-500/15"
+                >
+                  <Eraser className="w-4 h-4" />
+                </button>
+              )}
+
+              <button
+                onClick={() => setShowShapeDrawer((v) => !v)}
+                className={`mt-auto w-8 h-8 rounded-lg flex items-center justify-center ${
+                  showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                }`}
+                title="Toggle Shapes Library"
+              >
+                <PanelLeft className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Lucidchart Shapes & Content Library Panel */}
+            {showShapeDrawer && (
+              <div className={`w-56 border-r p-3 overflow-y-auto flex flex-col gap-4 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">Flowchart Shapes</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {SHAPE_LIBRARY.map((s) => (
+                      <button
+                        key={s.kind}
+                        onClick={() =>
+                          void addNode({
+                            type: 'SHAPE',
+                            title: s.label,
+                            shapeKind: s.kind,
+                            colorHex: '#2888FA',
+                            width: s.kind === 'DIAMOND' ? 160 : 175,
+                            height: s.kind === 'DIAMOND' ? 115 : 85,
+                          })
+                        }
+                        className={`p-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 ${
+                          darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+                        }`}
+                        title={`Add ${s.label}`}
+                      >
+                        <span className="text-base leading-none">{s.glyph}</span>
+                        <span className="text-[10px] truncate w-full">{s.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">Rich Cards & Media</div>
+                  <div className="flex flex-col gap-1.5 text-xs">
+                    <button
+                      onClick={() => void addNode({ type: 'NOTE', title: 'Sticky Note', content: 'Double-click to edit Markdown or checklists.', colorHex: '#FA7811', width: 250, height: 165 })}
+                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
+                    >
+                      <StickyNote className="w-4 h-4 text-[#FA7811]" /> Sticky Note
+                    </button>
+                    <button
+                      onClick={() =>
+                        void addNode({
+                          type: 'CODE',
+                          title: 'Code Block',
+                          content: 'function process(input: string) {\n  return input.trim();\n}',
+                          colorHex: '#635DFF',
+                          width: 310,
+                          height: 185,
+                        })
+                      }
+                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
+                    >
+                      <Code2 className="w-4 h-4 text-[#635DFF]" /> Code Block
+                    </button>
+                    <button onClick={() => imageInputRef.current?.click()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
+                      <ImagePlus className="w-4 h-4 text-[#2888FA]" /> Image / Screenshot
+                    </button>
+                    <button onClick={() => void handlePasteClipboardImage()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
+                      <ClipboardPaste className="w-4 h-4 text-slate-500" /> Paste Image
+                    </button>
+                    <button onClick={() => pdfInputRef.current?.click()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
+                      <FileText className="w-4 h-4 text-rose-500" /> Embed PDF
+                    </button>
+                    <button
+                      onClick={() => void toggleVoiceRecording()}
+                      className={`px-2.5 py-2 rounded-lg border flex items-center gap-2 text-left ${
+                        isRecordingVoice ? 'border-rose-500 bg-rose-500/15 text-rose-500 font-bold' : 'border-slate-400/30 hover:border-[#FA7811]'
+                      }`}
+                    >
+                      <Mic className="w-4 h-4 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}
+                    </button>
+                    <button
+                      onClick={() =>
+                        void addNode({
+                          type: 'FRAME',
+                          title: 'Sub-Board Container',
+                          content: 'Double-click to open nested canvas',
+                          shapeKind: 'FRAME',
+                          colorHex: '#2888FA',
+                          width: 280,
+                          height: 175,
+                        })
+                      }
+                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
+                    >
+                      <FolderPlus className="w-4 h-4 text-[#2888FA]" /> Sub-Board Frame
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Center Canvas / Kanban / Table */}
         <div className="flex-1 min-w-0 h-full relative">
           {viewMode === 'CANVAS' && (
             <InfiniteCanvas
@@ -947,8 +1525,8 @@ export function App() {
                   fromPort,
                   toPort,
                   label: '',
-                  style: 'BEZIER',
-                  colorHex: from?.colorHex ?? '#38BDF8',
+                  style: defaultConnectorStyle,
+                  colorHex: from?.colorHex ?? '#64748B',
                   hasArrowHead: true,
                 };
                 setAllConnectors((prev) => [...prev, conn]);
@@ -971,12 +1549,13 @@ export function App() {
               onOpenEditor={setEditingNodeId}
               onOpenSubBoard={async (frameNode) => {
                 if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
-                  openBoard(frameNode.subBoardId);
+                  await openDocument(frameNode.subBoardId);
                   return;
                 }
                 const now = Date.now();
                 const sub: Board = {
                   id: uid(),
+                  ownerId: currentUser.id,
                   title: frameNode.title || 'Sub-Board',
                   parentBoardId: activeBoardId,
                   parentNodeId: frameNode.id,
@@ -994,6 +1573,7 @@ export function App() {
                 setActiveBoardId(sub.id);
                 setPan({ x: 0, y: 0 });
                 setZoom(1);
+                navigate({ view: 'document', documentId: sub.id });
               }}
               onOpenPdfFullscreen={setFullscreenPdfNodeId}
               onSpotlightToggle={(id) => setSpotlightNodeId((cur) => (cur === id ? null : id))}
@@ -1003,15 +1583,7 @@ export function App() {
                 if (!sel.length) return;
                 pushUndo();
                 const now = Date.now();
-                const copies = sel.map((n) => ({
-                  ...n,
-                  id: uid(),
-                  x: n.x + 32,
-                  y: n.y + 32,
-                  subBoardId: null,
-                  createdAt: now,
-                  updatedAt: now,
-                }));
+                const copies = sel.map((n) => ({ ...n, id: uid(), x: n.x + 32, y: n.y + 32, subBoardId: null, createdAt: now, updatedAt: now }));
                 setAllNodes((prev) => [...prev, ...copies]);
                 setSelectedNodeIds(new Set(copies.map((c) => c.id)));
                 await Promise.all(copies.map((c) => dbStore.saveNode(c)));
@@ -1020,7 +1592,7 @@ export function App() {
                 const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
                 if (sel.length < 2) return;
                 pushUndo();
-                const avgY = Math.round((sel.reduce((s, n) => s + n.y, 0) / sel.length) / 20) * 20;
+                const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
                 let cx = sel[0].x;
                 const aligned = sel.map((n) => {
                   const u = { ...n, x: Math.round(cx / 20) * 20, y: avgY, updatedAt: Date.now() };
@@ -1040,11 +1612,11 @@ export function App() {
                 try {
                   const summary = await collectAiCompletion(
                     aiSettings,
-                    'Synthesize the selected whiteboard cards into a concise summary with bullet takeaways.',
+                    'Synthesize the selected diagram cards into a concise summary with bullet takeaways.',
                     buildNodesContext(activeBoard, sel.length ? sel : boardNodes)
                   );
                   const anchor = sel[0];
-                  const card = await addNode({
+                  await addNode({
                     type: 'NOTE',
                     title: 'AI Summary',
                     content: summary,
@@ -1052,22 +1624,6 @@ export function App() {
                     x: anchor ? anchor.x + anchor.width + 140 : undefined,
                     y: anchor ? anchor.y : undefined,
                   });
-                  for (const s of sel.slice(0, 3)) {
-                    const conn: BoardConnector = {
-                      id: uid(),
-                      boardId: activeBoardId,
-                      fromNodeId: s.id,
-                      toNodeId: card.id,
-                      fromPort: 'RIGHT',
-                      toPort: 'LEFT',
-                      label: '',
-                      style: 'BEZIER',
-                      colorHex: '#10B981',
-                      hasArrowHead: true,
-                    };
-                    setAllConnectors((prev) => [...prev, conn]);
-                    await dbStore.saveConnector(conn);
-                  }
                 } catch (err) {
                   showToast(`AI Error: ${(err as Error).message}`);
                 } finally {
@@ -1078,12 +1634,9 @@ export function App() {
                 setAiBusy(true);
                 try {
                   const ideas = await requestExpandIdeas(aiSettings, node);
-                  if (ideas.length === 0) {
-                    showToast('No sub-ideas returned');
-                    return;
-                  }
+                  if (!ideas.length) return;
                   pushUndo();
-                  const startY = node.y - ((ideas.length - 1) * 90);
+                  const startY = node.y - (ideas.length - 1) * 90;
                   for (let i = 0; i < ideas.length; i++) {
                     const child = await addNode({
                       type: 'NOTE',
@@ -1103,7 +1656,7 @@ export function App() {
                       fromPort: 'RIGHT',
                       toPort: 'LEFT',
                       label: '',
-                      style: 'BEZIER',
+                      style: defaultConnectorStyle,
                       colorHex: child.colorHex,
                       hasArrowHead: true,
                     };
@@ -1120,34 +1673,20 @@ export function App() {
                 setAiBusy(true);
                 try {
                   const task = refactor
-                    ? `Refactor this ${node.codeLanguage} snippet for clarity and robustness. Return only improved code.`
-                    : `Explain clearly what this ${node.codeLanguage} snippet does, edge cases, and complexity.`;
+                    ? `Refactor this ${node.codeLanguage} snippet for clarity.`
+                    : `Explain what this ${node.codeLanguage} snippet does.`;
                   const out = await collectAiCompletion(aiSettings, task, node.content);
-                  const created = await addNode({
+                  await addNode({
                     type: refactor ? 'CODE' : 'NOTE',
                     title: refactor ? `${node.title} (Refactored)` : `Explanation: ${node.title}`,
                     content: out,
                     codeLanguage: node.codeLanguage,
-                    colorHex: refactor ? '#8B5CF6' : '#38BDF8',
+                    colorHex: refactor ? '#635DFF' : '#2888FA',
                     x: node.x + node.width + 120,
                     y: node.y,
                     width: 310,
                     height: 190,
                   });
-                  const conn: BoardConnector = {
-                    id: uid(),
-                    boardId: activeBoardId,
-                    fromNodeId: node.id,
-                    toNodeId: created.id,
-                    fromPort: 'RIGHT',
-                    toPort: 'LEFT',
-                    label: refactor ? 'Refactored' : 'Explains',
-                    style: 'BEZIER',
-                    colorHex: '#38BDF8',
-                    hasArrowHead: true,
-                  };
-                  setAllConnectors((prev) => [...prev, conn]);
-                  await dbStore.saveConnector(conn);
                 } catch (err) {
                   showToast(`AI Error: ${(err as Error).message}`);
                 } finally {
@@ -1204,145 +1743,9 @@ export function App() {
             />
           )}
 
-          {/* Left Creation Dock */}
-          {viewMode === 'CANVAS' && !presentationActive && (
-            <div
-              className={`absolute left-3 top-1/2 -translate-y-1/2 z-30 rounded-2xl border p-1.5 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1 max-h-[82vh] overflow-y-auto ${
-                darkTheme ? 'bg-[#18191D]/92 border-[#3F424B]' : 'bg-white/95 border-slate-200'
-              }`}
-            >
-              {[
-                { mode: 'SELECT' as CanvasToolMode, icon: MousePointer2, label: 'Select / Pan' },
-                { mode: 'PAN' as CanvasToolMode, icon: Hand, label: 'Pan (Space+Drag)' },
-                { mode: 'BOX_SELECT' as CanvasToolMode, icon: BoxSelect, label: 'Box Multi-Select' },
-                { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen' },
-                { mode: 'HIGHLIGHTER' as CanvasToolMode, icon: Highlighter, label: 'Highlighter' },
-              ].map((t) => (
-                <button
-                  key={t.mode}
-                  onClick={() => setToolMode(t.mode)}
-                  title={t.label}
-                  className={`p-2 rounded-xl transition-colors ${
-                    toolMode === t.mode ? 'bg-sky-500/25 text-sky-400' : 'hover:bg-slate-500/20'
-                  }`}
-                >
-                  <t.icon className="w-4 h-4" />
-                </button>
-              ))}
-
-              {(toolMode === 'PEN' || toolMode === 'HIGHLIGHTER') && (
-                <div className="flex flex-col items-center gap-1.5 py-1 border-y border-slate-600/30">
-                  {CARD_PALETTE.slice(0, 4).map((c) => (
-                    <button
-                      key={c.hex}
-                      onClick={() => setPenColor(c.hex)}
-                      style={{ backgroundColor: c.hex }}
-                      className={`w-4 h-4 rounded-full border ${penColor === c.hex ? 'border-white scale-125' : 'border-transparent'}`}
-                    />
-                  ))}
-                  {boardStrokes.length > 0 && (
-                    <button
-                      onClick={async () => {
-                        pushUndo();
-                        await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
-                      }}
-                      title="Clear Ink"
-                      className="p-1 text-rose-400 hover:bg-rose-500/20 rounded"
-                    >
-                      <Eraser className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              )}
-
-              <hr className="w-6 border-slate-600/30 my-0.5" />
-
-              <button
-                onClick={() => void addNode({ type: 'NOTE', title: 'New Note', content: 'Double-click to edit Markdown, checklists, or tags.' })}
-                title="Add Note Card"
-                className="p-2 rounded-xl hover:bg-slate-500/20"
-              >
-                <StickyNote className="w-4 h-4 text-amber-400" />
-              </button>
-              <button
-                onClick={() =>
-                  void addNode({
-                    type: 'CODE',
-                    title: 'Code Snippet',
-                    content: 'function hello(name: string) {\n  return `Hello, ${name}`;\n}',
-                    colorHex: '#8B5CF6',
-                    width: 320,
-                    height: 190,
-                  })
-                }
-                title="Add Code Card"
-                className="p-2 rounded-xl hover:bg-slate-500/20"
-              >
-                <Code2 className="w-4 h-4 text-violet-400" />
-              </button>
-              <button onClick={() => imageInputRef.current?.click()} title="Add Image" className="p-2 rounded-xl hover:bg-slate-500/20">
-                <ImagePlus className="w-4 h-4 text-sky-400" />
-              </button>
-              <button onClick={() => void handlePasteClipboardImage()} title="Paste Image" className="p-2 rounded-xl hover:bg-slate-500/20">
-                <ClipboardPaste className="w-4 h-4" />
-              </button>
-              <button onClick={() => pdfInputRef.current?.click()} title="Add PDF Card" className="p-2 rounded-xl hover:bg-slate-500/20">
-                <FileText className="w-4 h-4 text-rose-400" />
-              </button>
-              <button
-                onClick={() => void toggleVoiceRecording()}
-                title={isRecordingVoice ? 'Stop Recording' : 'Record Voice Memo'}
-                className={`p-2 rounded-xl ${isRecordingVoice ? 'bg-rose-500/30 text-rose-400 animate-pulse' : 'hover:bg-slate-500/20'}`}
-              >
-                <Mic className="w-4 h-4" />
-              </button>
-
-              <div className="relative">
-                <button
-                  onClick={() => setShowShapeMenu((v) => !v)}
-                  title="Shapes & Sub-Board Frame"
-                  className="p-2 rounded-xl hover:bg-slate-500/20"
-                >
-                  <Shapes className="w-4 h-4 text-emerald-400" />
-                </button>
-                {showShapeMenu && (
-                  <div
-                    className={`absolute left-12 bottom-0 w-44 rounded-xl border p-1.5 shadow-2xl flex flex-col gap-1 text-xs ${
-                      darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-slate-200'
-                    }`}
-                  >
-                    {(['RECTANGLE', 'DIAMOND', 'CIRCLE', 'FRAME'] as ShapeKind[]).map((sk) => (
-                      <button
-                        key={sk}
-                        onClick={() => {
-                          setShowShapeMenu(false);
-                          const isFrame = sk === 'FRAME';
-                          void addNode({
-                            type: isFrame ? 'FRAME' : 'SHAPE',
-                            title: isFrame ? 'Sub-Board Folder' : sk[0] + sk.slice(1).toLowerCase(),
-                            content: isFrame ? 'Double-click to open nested sub-board' : '',
-                            shapeKind: sk,
-                            colorHex: isFrame ? '#38BDF8' : '#10B981',
-                            width: isFrame ? 280 : 200,
-                            height: isFrame ? 175 : 130,
-                          });
-                        }}
-                        className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg hover:bg-sky-500/20 text-left"
-                      >
-                        {sk === 'FRAME' ? <FolderPlus className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-                        {sk === 'FRAME' ? 'Sub-Board Frame' : sk[0] + sk.slice(1).toLowerCase()}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Status Toast */}
           {(toast || aiBusy) && (
-            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full border border-sky-400/70 bg-[#18191D]/95 text-slate-100 px-4 py-1.5 text-xs font-medium shadow-xl flex items-center gap-2">
-              {aiBusy ? 'AI thinking locally...' : toast}
+            <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full border border-[#FA7811] bg-[#282C33] text-white px-4 py-1.5 text-xs font-medium shadow-xl">
+              {aiBusy ? 'Lucid AI thinking...' : toast}
             </div>
           )}
         </div>
@@ -1355,7 +1758,7 @@ export function App() {
             allNodes={allNodes}
             selectedNodeId={selectedNodeIds.size === 1 ? Array.from(selectedNodeIds)[0] : null}
             darkTheme={darkTheme}
-            onNavigate={(bId, nId) => openBoard(bId, nId)}
+            onNavigate={(bId, nId) => void openDocument(bId, { focusNodeId: nId })}
             onDeleteLink={async (id) => {
               setNodeLinks((p) => p.filter((l) => l.id !== id));
               await dbStore.deleteLink(id);
@@ -1384,8 +1787,8 @@ export function App() {
                 let acc = '';
                 const reply = await streamAiCompletion(
                   aiSettings,
-                  "You are AtlasBoard's local visual thinking assistant. Ground answers concisely in the provided board cards.",
-                  `Board Context:\n${ctx}\n\nQuestion: ${q}`,
+                  'You are Lucid AI inside AtlasBoard. Answer concisely grounded in the active diagram cards.',
+                  `Context:\n${ctx}\n\nQuestion: ${q}`,
                   (d) => {
                     acc += d;
                     setAiStreamingBuffer(acc);
@@ -1399,11 +1802,87 @@ export function App() {
                 setAiBusy(false);
               }
             }}
-            onAddNote={(title, body) => void addNode({ type: 'NOTE', title, content: body, colorHex: '#8B5CF6' })}
+            onAddNote={(title, body) => void addNode({ type: 'NOTE', title, content: body, colorHex: '#635DFF' })}
             onClose={() => setShowAiChat(false)}
           />
         )}
       </div>
+
+      {/* Bottom Lucidchart Page Tab Bar */}
+      {!presentationActive && (
+        <footer className={`h-9 border-t px-3 flex items-center justify-between text-xs shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+          <div className="flex items-center gap-1 overflow-x-auto">
+            {documentPages.map((pg, idx) => {
+              const active = pg.id === activeBoardId;
+              return (
+                <button
+                  key={pg.id}
+                  onClick={() => void openDocument(pg.id)}
+                  className={`px-3 py-1 rounded-t border-t-2 font-medium shrink-0 ${
+                    active ? 'border-[#FA7811] font-bold bg-[#FA7811]/10' : 'border-transparent opacity-70 hover:opacity-100'
+                  }`}
+                >
+                  {idx === 0 ? 'Page 1' : pg.title}
+                </button>
+              );
+            })}
+            <button
+              onClick={async () => {
+                if (!rootDocument) return;
+                const now = Date.now();
+                const pageNum = documentPages.length + 1;
+                const np: Board = {
+                  id: uid(),
+                  ownerId: currentUser.id,
+                  title: `Page ${pageNum}`,
+                  parentBoardId: rootDocument.id,
+                  parentNodeId: null,
+                  viewportX: 0,
+                  viewportY: 0,
+                  viewportZoom: 1,
+                  createdAt: now,
+                  updatedAt: now,
+                };
+                await dbStore.saveBoard(np);
+                setAllBoards((p) => [...p, np]);
+                await openDocument(np.id);
+              }}
+              className="p-1 rounded hover:bg-slate-500/15"
+              title="Add Page"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <span className="text-[11px] opacity-65 hidden sm:inline">
+            Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
+          </span>
+        </footer>
+      )}
+
+      {/* Share / Join ID Modal */}
+      {showShareDialog && rootDocument && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowShareDialog(false)}>
+          <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-xl max-w-sm w-full p-6 shadow-2xl">
+            <div className="flex justify-between items-center mb-2">
+              <h3 className="font-bold text-base">Share &ldquo;{rootDocument.title}&rdquo;</h3>
+              <button onClick={() => setShowShareDialog(false)}><X className="w-4 h-4" /></button>
+            </div>
+            <p className="text-xs text-[#4B5563]">Use this Join ID on the login screen to open this document:</p>
+            <div className="mt-3 p-3 rounded-lg bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
+              <span className="font-mono font-bold text-lg">{rootDocument.joinCode || '123-456'}</span>
+              <button
+                onClick={() => {
+                  void navigator.clipboard?.writeText(rootDocument.joinCode || '123-456');
+                  showToast('Join ID copied');
+                }}
+                className="px-3 py-1 rounded bg-[#282C33] text-white text-xs font-semibold"
+              >
+                Copy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modals */}
       {editingNodeId && allNodes.find((n) => n.id === editingNodeId) && (
@@ -1453,7 +1932,7 @@ export function App() {
           allBoards={allBoards}
           allNodes={allNodes}
           darkTheme={darkTheme}
-          onSelectHit={(hit) => openBoard(hit.board.id, hit.node.id)}
+          onSelectHit={(hit) => void openDocument(hit.board.id, { focusNodeId: hit.node.id })}
           onClose={() => setShowSearch(false)}
         />
       )}
@@ -1500,29 +1979,7 @@ export function App() {
       {showTemplates && (
         <TemplatesModal
           darkTheme={darkTheme}
-          onApply={async (spec: StarterTemplate) => {
-            const now = Date.now();
-            const b: Board = {
-              id: uid(),
-              title: spec.name,
-              parentBoardId: null,
-              parentNodeId: null,
-              viewportX: 0,
-              viewportY: 0,
-              viewportZoom: 1,
-              createdAt: now,
-              updatedAt: now,
-            };
-            const payload = spec.build(b.id, now);
-            await dbStore.saveBoard(b);
-            await dbStore.replaceBoardContent(b.id, payload.nodes, payload.connectors, payload.strokes);
-            setAllBoards((prev) => [...prev, b]);
-            setAllNodes((prev) => [...prev, ...payload.nodes]);
-            setAllConnectors((prev) => [...prev, ...payload.connectors]);
-            setActiveBoardId(b.id);
-            setPan({ x: 0, y: 0 });
-            setZoom(1);
-          }}
+          onApply={(spec) => void createFromTemplate(spec)}
           onClose={() => setShowTemplates(false)}
         />
       )}
@@ -1541,22 +1998,10 @@ export function App() {
               showToast('Invalid .atlas archive');
               return;
             }
-            const [b, n, c, s, l] = await Promise.all([
-              dbStore.getAllBoards(),
-              dbStore.getAllNodes(),
-              dbStore.getAllConnectors(),
-              dbStore.getAllStrokes(),
-              dbStore.getAllLinks(),
-            ]);
-            setAllBoards(b);
-            setAllNodes(n);
-            setAllConnectors(c);
-            setAllStrokes(s);
-            setNodeLinks(l);
-            setActiveBoardId(imported.id);
-            setPan({ x: 0, y: 0 });
-            setZoom(1);
-            showToast(`Imported board: ${imported.title}`);
+            const u = { ...imported, ownerId: currentUser.id };
+            await dbStore.saveBoard(u);
+            await reloadWorkspaceData();
+            await openDocument(u.id);
           }}
           onExportPng={async () => {
             const blob = await exportBoardAsPng(activeBoard, boardNodes, boardConnectors, boardStrokes, darkTheme);
@@ -1588,54 +2033,6 @@ export function App() {
           onClose={() => setShowAiSettings(false)}
         />
       )}
-
-      {renamingBoardId && allBoards.find((b) => b.id === renamingBoardId) && (
-        <RenameBoardModal
-          initialTitle={allBoards.find((b) => b.id === renamingBoardId)!.title}
-          darkTheme={darkTheme}
-          onSave={async (newTitle) => {
-            const cur = allBoards.find((b) => b.id === renamingBoardId);
-            if (!cur || !newTitle.trim()) return;
-            const u = { ...cur, title: newTitle.trim(), updatedAt: Date.now() };
-            setAllBoards((prev) => prev.map((b) => (b.id === u.id ? u : b)));
-            await dbStore.saveBoard(u);
-            setRenamingBoardId(null);
-          }}
-          onClose={() => setRenamingBoardId(null)}
-        />
-      )}
     </div>
   );
 }
-
-const RenameBoardModal: React.FC<{
-  initialTitle: string;
-  darkTheme: boolean;
-  onSave: (title: string) => void;
-  onClose: () => void;
-}> = ({ initialTitle, darkTheme, onSave, onClose }) => {
-  const [title, setTitle] = useState(initialTitle);
-  return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className={`w-full max-w-xs rounded-2xl border p-4 shadow-2xl flex flex-col gap-3 ${
-          darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
-        }`}
-      >
-        <h3 className="font-bold text-sm">Rename Board</h3>
-        <input
-          autoFocus
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && onSave(title)}
-          className="rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-xs outline-none"
-        />
-        <div className="flex justify-end gap-2">
-          <button onClick={onClose} className="px-3 py-1 rounded-lg bg-slate-500/20 text-xs">Cancel</button>
-          <button onClick={() => onSave(title)} className="px-3 py-1 rounded-lg bg-sky-500 text-slate-950 font-bold text-xs">Save</button>
-        </div>
-      </div>
-    </div>
-  );
-};

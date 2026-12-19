@@ -375,18 +375,24 @@ export const ConnectorEditorModal: React.FC<{
           placeholder="Optional edge label"
           className="w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-xs outline-none"
         />
-        <div className="flex gap-2">
+        <div className="flex gap-1.5">
           <button
             onClick={() => setStyle('BEZIER')}
             className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'BEZIER' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
           >
-            Curved Bezier
+            Curved
           </button>
           <button
             onClick={() => setStyle('ORTHOGONAL')}
             className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'ORTHOGONAL' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
           >
             Orthogonal
+          </button>
+          <button
+            onClick={() => setStyle('STRAIGHT')}
+            className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'STRAIGHT' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
+          >
+            Straight
           </button>
         </div>
         <label className="flex items-center gap-2 text-xs">

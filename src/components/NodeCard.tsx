@@ -147,6 +147,9 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   const textSecondary = darkTheme ? 'text-slate-400' : 'text-slate-500';
   const isCircle = node.type === 'SHAPE' && node.shapeKind === 'CIRCLE';
   const isDiamond = node.type === 'SHAPE' && node.shapeKind === 'DIAMOND';
+  const isCustomVectorShape =
+    node.type === 'SHAPE' &&
+    ['DIAMOND', 'PILL', 'DATABASE', 'DOCUMENT', 'PARALLELOGRAM', 'HEXAGON'].includes(node.shapeKind);
 
   return (
     <div
@@ -188,21 +191,82 @@ export const NodeCard: React.FC<NodeCardProps> = ({
       {/* Main Card Surface */}
       <div
         style={{
-          backgroundColor: isDiamond ? 'transparent' : cardBg,
-          borderColor: isDiamond ? 'transparent' : borderColor,
-          borderWidth: isSelected ? 2 : node.type === 'FRAME' ? 2 : 1,
-          borderRadius: isCircle ? '9999px' : `${12 * uiScale}px`,
+          backgroundColor: isCustomVectorShape ? 'transparent' : cardBg,
+          borderColor: isCustomVectorShape ? 'transparent' : borderColor,
+          borderWidth: isCustomVectorShape ? 0 : isSelected ? 2 : node.type === 'FRAME' ? 2 : 1,
+          borderRadius: isCircle
+            ? '9999px'
+            : node.type === 'SHAPE' && node.shapeKind === 'ROUNDED_RECT'
+              ? `${18 * uiScale}px`
+              : `${10 * uiScale}px`,
         }}
-        className="w-full h-full overflow-hidden flex flex-col border shadow-lg transition-opacity relative"
+        className={`w-full h-full overflow-hidden flex flex-col ${isCustomVectorShape ? '' : 'border shadow-md'} transition-opacity relative`}
       >
-        {isDiamond && (
+        {isCustomVectorShape && (
           <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
-            <polygon
-              points="50,3 97,50 50,97 3,50"
-              fill={`${node.colorHex}33`}
-              stroke={isSelected ? '#38BDF8' : node.colorHex}
-              strokeWidth="2.5"
-            />
+            {node.shapeKind === 'DIAMOND' && (
+              <polygon
+                points="50,3 97,50 50,97 3,50"
+                fill={`${node.colorHex}26`}
+                stroke={isSelected ? '#2888FA' : node.colorHex}
+                strokeWidth="2.5"
+              />
+            )}
+            {node.shapeKind === 'PILL' && (
+              <rect
+                x="3"
+                y="6"
+                width="94"
+                height="88"
+                rx="44"
+                fill={`${node.colorHex}26`}
+                stroke={isSelected ? '#2888FA' : node.colorHex}
+                strokeWidth="2.5"
+              />
+            )}
+            {node.shapeKind === 'PARALLELOGRAM' && (
+              <polygon
+                points="16,4 97,4 84,96 3,96"
+                fill={`${node.colorHex}26`}
+                stroke={isSelected ? '#2888FA' : node.colorHex}
+                strokeWidth="2.5"
+              />
+            )}
+            {node.shapeKind === 'HEXAGON' && (
+              <polygon
+                points="20,4 80,4 97,50 80,96 20,96 3,50"
+                fill={`${node.colorHex}26`}
+                stroke={isSelected ? '#2888FA' : node.colorHex}
+                strokeWidth="2.5"
+              />
+            )}
+            {node.shapeKind === 'DATABASE' && (
+              <>
+                <path
+                  d="M4,18 L4,82 A46,14 0 0,0 96,82 L96,18"
+                  fill={`${node.colorHex}26`}
+                  stroke={isSelected ? '#2888FA' : node.colorHex}
+                  strokeWidth="2.5"
+                />
+                <ellipse
+                  cx="50"
+                  cy="18"
+                  rx="46"
+                  ry="14"
+                  fill={`${node.colorHex}3D`}
+                  stroke={isSelected ? '#2888FA' : node.colorHex}
+                  strokeWidth="2.5"
+                />
+              </>
+            )}
+            {node.shapeKind === 'DOCUMENT' && (
+              <path
+                d="M4,5 L96,5 L96,82 Q73,68 50,82 T4,82 Z"
+                fill={`${node.colorHex}26`}
+                stroke={isSelected ? '#2888FA' : node.colorHex}
+                strokeWidth="2.5"
+              />
+            )}
           </svg>
         )}
 

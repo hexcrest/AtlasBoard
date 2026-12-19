@@ -4,15 +4,19 @@ import {
   BoardConnector,
   BoardSnapshot,
   CanvasNode,
+  Folder,
   FreehandStroke,
   MediaRecord,
   NodeLink,
+  UserAccount,
 } from '../types';
 
 const DB_NAME = 'atlasboard_offline_db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const STORES = [
+  'users',
+  'folders',
   'boards',
   'nodes',
   'connectors',
@@ -86,6 +90,14 @@ async function deleteItem(store: StoreName, key: string): Promise<void> {
 }
 
 export const dbStore = {
+  getAllUsers: () => getAll<UserAccount>('users'),
+  getUserById: (id: string) => getByKey<UserAccount>('users', id),
+  saveUser: (u: UserAccount) => putItem('users', u),
+
+  getAllFolders: () => getAll<Folder>('folders'),
+  saveFolder: (f: Folder) => putItem('folders', f),
+  deleteFolder: (id: string) => deleteItem('folders', id),
+
   getAllBoards: () => getAll<Board>('boards'),
   saveBoard: (b: Board) => putItem('boards', b),
   deleteBoard: async (boardId: string) => {

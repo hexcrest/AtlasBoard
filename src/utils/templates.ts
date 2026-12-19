@@ -63,6 +63,29 @@ function makeNode(
 
 export const STARTER_TEMPLATES: StarterTemplate[] = [
   {
+    id: 'process_flowchart',
+    name: 'Process Flowchart',
+    subtitle: 'Classic start-to-finish decision workflow with swimlane steps',
+    accentHex: '#FA7811',
+    build: (boardId, now) => {
+      const start = makeNode(boardId, 'SHAPE', 'Start Request', '', 340, 60, 180, 70, '#FA7811', ['flowchart'], 'DONE', now, { shapeKind: 'PILL' });
+      const review = makeNode(boardId, 'SHAPE', 'Validate Inputs', '', 330, 180, 200, 90, '#2888FA', ['flowchart'], 'DOING', now, { shapeKind: 'ROUNDED_RECT' });
+      const decision = makeNode(boardId, 'SHAPE', 'Approved?', '', 340, 320, 180, 120, '#635DFF', ['decision'], 'DOING', now, { shapeKind: 'DIAMOND' });
+      const db = makeNode(boardId, 'SHAPE', 'Save to Store', '', 130, 490, 180, 100, '#10B981', ['data'], 'DONE', now, { shapeKind: 'DATABASE' });
+      const notify = makeNode(boardId, 'SHAPE', 'Send Revision', '', 540, 490, 180, 95, '#FB7185', ['alert'], 'TODO', now, { shapeKind: 'DOCUMENT' });
+      return {
+        nodes: [start, review, decision, db, notify],
+        connectors: [
+          { id: uid(), boardId, fromNodeId: start.id, toNodeId: review.id, fromPort: 'BOTTOM', toPort: 'TOP', label: '', style: 'ORTHOGONAL', colorHex: '#64748B', hasArrowHead: true },
+          { id: uid(), boardId, fromNodeId: review.id, toNodeId: decision.id, fromPort: 'BOTTOM', toPort: 'TOP', label: '', style: 'ORTHOGONAL', colorHex: '#64748B', hasArrowHead: true },
+          { id: uid(), boardId, fromNodeId: decision.id, toNodeId: db.id, fromPort: 'LEFT', toPort: 'TOP', label: 'Yes', style: 'ORTHOGONAL', colorHex: '#10B981', hasArrowHead: true },
+          { id: uid(), boardId, fromNodeId: decision.id, toNodeId: notify.id, fromPort: 'RIGHT', toPort: 'TOP', label: 'No', style: 'ORTHOGONAL', colorHex: '#FB7185', hasArrowHead: true },
+        ],
+        strokes: [],
+      };
+    },
+  },
+  {
     id: 'system_architecture',
     name: 'System Architecture',
     subtitle: 'Offline-first web client, IndexedDB store, inference router & edges',
