@@ -1,0 +1,354 @@
+import { Board, BoardConnector, CanvasComment, CanvasNode, FreehandStroke } from '../types';
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            prompt?: string;
+            callback: (resp: {
+              access_token?: string;
+              expires_in?: number;
+              error?: string;
+              error_description?: string;
+            }) => void;
+          }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
+          revoke: (token: string, done: () => void) => void;
+        };
+      };
+    };
+  }
+}
+
+export interface GoogleUserProfile {
+  sub: string;
+  email: string;
+  name: string;
+  picture?: string;
+}
+
+export interface DriveBoardFileSummary {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  size?: string;
+}
+
+export interface DriveBoardPayload {
+  format: 'atlasboard-drive-v1';
+  board: Board;
+  nodes: CanvasNode[];
+  connectors: BoardConnector[];
+  strokes: FreehandStroke[];
+  comments?: CanvasComment[];
+  syncedAt: number;
+}
+
+const CLIENT_ID_STORAGE_KEY = 'atlasboard_google_client_id';
+const DRIVE_SESSION_KEY = 'atlasboard_google_drive_session';
+const DRIVE_FOLDER_ID_KEY = 'atlasboard_google_drive_folder_id';
+const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
+const DRIVE_SCOPES = 'openid email profile https://www.googleapis.com/auth/drive.file';
+
+let gisLoadPromise: Promise<void> | null = null;
+
+export function getConfiguredGoogleClientId(): string {
+  const fromEnv = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || '';
+  if (fromEnv.trim()) return fromEnv.trim();
+  try {
+    return (localStorage.getItem(CLIENT_ID_STORAGE_KEY) || '').trim();
+  } catch {
+    return '';
+  }
+}
+
+export function setCustomGoogleClientId(clientId: string): void {
+  try {
+    const clean = clientId.trim();
+    if (clean) localStorage.setItem(CLIENT_ID_STORAGE_KEY, clean);
+    else localStorage.removeItem(CLIENT_ID_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function hasGoogleClientId(): boolean {
+  return getConfiguredGoogleClientId().length > 10;
+}
+
+interface StoredDriveToken {
+  accessToken: string;
+  expiresAt: number;
+  email?: string;
+}
+
+export function getValidDriveAccessToken(): string | null {
+  try {
+    const raw = sessionStorage.getItem(DRIVE_SESSION_KEY) || localStorage.getItem(DRIVE_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredDriveToken;
+    if (!parsed.accessToken || Date.now() > parsed.expiresAt - 60_000) {
+      return null;
+    }
+    return parsed.accessToken;
+  } catch {
+    return null;
+  }
+}
+
+function storeDriveToken(accessToken: string, expiresInSec: number, email?: string) {
+  const data: StoredDriveToken = {
+    accessToken,
+    expiresAt: Date.now() + Math.max(300, expiresInSec || 3600) * 1000,
+    email,
+  };
+  try {
+    const serialized = JSON.stringify(data);
+    sessionStorage.setItem(DRIVE_SESSION_KEY, serialized);
+    localStorage.setItem(DRIVE_SESSION_KEY, serialized);
+  } catch {
+    // ignore
+  }
+}
+
+export function clearDriveToken(): void {
+  const tok = getValidDriveAccessToken();
+  try {
+    sessionStorage.removeItem(DRIVE_SESSION_KEY);
+    localStorage.removeItem(DRIVE_SESSION_KEY);
+    localStorage.removeItem(DRIVE_FOLDER_ID_KEY);
+  } catch {
+    // ignore
+  }
+  if (tok && window.google?.accounts?.oauth2) {
+    try {
+      window.google.accounts.oauth2.revoke(tok, () => {});
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function loadGoogleIdentityScript(): Promise<void> {
+  if (window.google?.accounts?.oauth2) return;
+  if (gisLoadPromise) return gisLoadPromise;
+
+  gisLoadPromise = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`) as HTMLScriptElement | null;
+    if (existing) {
+      existing.addEventListener('load', () => resolve(), { once: true });
+      existing.addEventListener('error', () => reject(new Error('Failed to load Google Sign-In script.')), {
+        once: true,
+      });
+      setTimeout(() => {
+        if (window.google?.accounts?.oauth2) resolve();
+      }, 600);
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = GIS_SCRIPT_URL;
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => {
+      gisLoadPromise = null;
+      reject(new Error('Could not load Google Identity Services (check network/ad-blocker).'));
+    };
+    document.head.appendChild(script);
+  });
+  return gisLoadPromise;
+}
+
+export async function signInWithGooglePopup(
+  promptMode: 'select_account' | 'consent' | '' = 'select_account',
+): Promise<{ accessToken: string; profile: GoogleUserProfile }> {
+  const clientId = getConfiguredGoogleClientId();
+  if (!clientId) {
+    throw new Error('GOOGLE_CLIENT_ID_MISSING');
+  }
+  await loadGoogleIdentityScript();
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    throw new Error('Google Identity Services unavailable.');
+  }
+
+  const tokenResp = await new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: DRIVE_SCOPES,
+      prompt: promptMode,
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(new Error(resp.error_description || resp.error || 'Google Sign-In was cancelled.'));
+          return;
+        }
+        resolve({ accessToken: resp.access_token, expiresIn: resp.expires_in || 3600 });
+      },
+    });
+    client.requestAccessToken({ prompt: promptMode });
+  });
+
+  const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    headers: { Authorization: `Bearer ${tokenResp.accessToken}` },
+  });
+  if (!userRes.ok) {
+    throw new Error(`Failed to load Google profile (${userRes.status}).`);
+  }
+  const profile = (await userRes.json()) as GoogleUserProfile;
+  storeDriveToken(tokenResp.accessToken, tokenResp.expiresIn, profile.email);
+  return { accessToken: tokenResp.accessToken, profile };
+}
+
+async function driveFetch(path: string, accessToken: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers || {});
+  headers.set('Authorization', `Bearer ${accessToken}`);
+  const res = await fetch(`https://www.googleapis.com${path}`, { ...init, headers });
+  if (res.status === 401) {
+    clearDriveToken();
+    throw new Error('Google Drive session expired. Click Sign in with Google to reconnect.');
+  }
+  return res;
+}
+
+export async function ensureAtlasBoardFolder(accessToken: string): Promise<string> {
+  try {
+    const cached = localStorage.getItem(DRIVE_FOLDER_ID_KEY);
+    if (cached) {
+      const checkRes = await driveFetch(
+        `/drive/v3/files/${encodeURIComponent(cached)}?fields=id,trashed`,
+        accessToken,
+      );
+      if (checkRes.ok) {
+        const meta = (await checkRes.json()) as { id: string; trashed?: boolean };
+        if (meta.id && !meta.trashed) return meta.id;
+      }
+    }
+  } catch {
+    // fallback to search
+  }
+
+  const query = encodeURIComponent(
+    "name='AtlasBoard' and mimeType='application/vnd.google-apps.folder' and trashed=false",
+  );
+  const listRes = await driveFetch(`/drive/v3/files?q=${query}&fields=files(id,name)&spaces=drive`, accessToken);
+  if (!listRes.ok) {
+    throw new Error(`Google Drive folder lookup failed (${listRes.status}).`);
+  }
+  const listJson = (await listRes.json()) as { files?: { id: string; name: string }[] };
+  if (listJson.files && listJson.files.length > 0) {
+    const folderId = listJson.files[0].id;
+    localStorage.setItem(DRIVE_FOLDER_ID_KEY, folderId);
+    return folderId;
+  }
+
+  const createRes = await driveFetch('/drive/v3/files?fields=id', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: 'AtlasBoard',
+      mimeType: 'application/vnd.google-apps.folder',
+    }),
+  });
+  if (!createRes.ok) {
+    throw new Error(`Could not create AtlasBoard folder in Google Drive (${createRes.status}).`);
+  }
+  const created = (await createRes.json()) as { id: string };
+  localStorage.setItem(DRIVE_FOLDER_ID_KEY, created.id);
+  return created.id;
+}
+
+export async function listDriveBoards(accessToken: string): Promise<DriveBoardFileSummary[]> {
+  const folderId = await ensureAtlasBoardFolder(accessToken);
+  const query = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
+  const res = await driveFetch(
+    `/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime,size)&pageSize=50`,
+    accessToken,
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to list Google Drive boards (${res.status}).`);
+  }
+  const json = (await res.json()) as { files?: DriveBoardFileSummary[] };
+  return (json.files || []).filter((f) => f.name.endsWith('.atlas.json'));
+}
+
+export async function loadBoardFromDrive(accessToken: string, fileId: string): Promise<DriveBoardPayload> {
+  const res = await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, accessToken);
+  if (!res.ok) {
+    throw new Error(`Failed to read board from Google Drive (${res.status}).`);
+  }
+  const payload = (await res.json()) as DriveBoardPayload;
+  payload.board = { ...payload.board, driveFileId: fileId };
+  return payload;
+}
+
+export async function saveBoardToDrive(
+  accessToken: string,
+  payload: Omit<DriveBoardPayload, 'format' | 'syncedAt'>,
+): Promise<{ fileId: string; syncedAt: number }> {
+  const folderId = await ensureAtlasBoardFolder(accessToken);
+  const syncedAt = Date.now();
+  const bodyObj: DriveBoardPayload = {
+    format: 'atlasboard-drive-v1',
+    ...payload,
+    syncedAt,
+  };
+  const safeTitle = (payload.board.title || 'Untitled').replace(/[\\/:*?"<>|]/g, '_');
+  const fileName = `${safeTitle} [${payload.board.id.slice(0, 8)}].atlas.json`;
+
+  const boundary = 'atlasboard_drive_boundary_' + Math.random().toString(36).slice(2);
+  const existingFileId = payload.board.driveFileId;
+
+  const metadata: Record<string, unknown> = {
+    name: fileName,
+    mimeType: 'application/json',
+    appProperties: {
+      atlasBoardId: payload.board.id,
+    },
+  };
+  if (!existingFileId) {
+    metadata.parents = [folderId];
+  }
+
+  const multipartBody =
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(metadata)}\r\n` +
+    `--${boundary}\r\n` +
+    `Content-Type: application/json; charset=UTF-8\r\n\r\n` +
+    `${JSON.stringify(bodyObj)}\r\n` +
+    `--${boundary}--`;
+
+  const url = existingFileId
+    ? `/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id`
+    : `/upload/drive/v3/files?uploadType=multipart&fields=id`;
+
+  const res = await driveFetch(url, accessToken, {
+    method: existingFileId ? 'PATCH' : 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body: multipartBody,
+  });
+
+  if (!res.ok) {
+    // If file was deleted in Drive manually, retry as create
+    if (existingFileId && res.status === 404) {
+      const retryPayload = {
+        ...payload,
+        board: { ...payload.board, driveFileId: undefined },
+      };
+      return saveBoardToDrive(accessToken, retryPayload);
+    }
+    throw new Error(`Google Drive save failed (${res.status}).`);
+  }
+
+  const result = (await res.json()) as { id: string };
+  return { fileId: result.id, syncedAt };
+}
+
+export async function deleteDriveBoardFile(accessToken: string, fileId: string): Promise<void> {
+  await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}`, accessToken, {
+    method: 'DELETE',
+  });
+}

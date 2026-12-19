@@ -1,4 +1,4 @@
-export type NodeType = 'NOTE' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME';
+export type NodeType = 'NOTE' | 'TEXT' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME';
 export type ShapeKind =
   | 'RECTANGLE'
   | 'ROUNDED_RECT'
@@ -12,8 +12,17 @@ export type ShapeKind =
   | 'FRAME';
 export type KanbanStatus = 'NONE' | 'TODO' | 'DOING' | 'DONE';
 export type PortSide = 'TOP' | 'RIGHT' | 'BOTTOM' | 'LEFT';
-export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT';
-export type CanvasToolMode = 'SELECT' | 'PAN' | 'BOX_SELECT' | 'PEN' | 'HIGHLIGHTER';
+export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT' | 'SKETCH';
+export type GridStyle = 'SQUARE' | 'DOT' | 'NONE';
+export type CanvasToolMode =
+  | 'SELECT'
+  | 'PAN'
+  | 'BOX_SELECT'
+  | 'PEN'
+  | 'HIGHLIGHTER'
+  | 'ERASER'
+  | 'LASER'
+  | 'COMMENT';
 export type BoardViewMode = 'CANVAS' | 'KANBAN' | 'TABLE';
 export type TransformKind = 'MIND_MAP' | 'FLOWCHART' | 'PRESENTATION';
 
@@ -28,6 +37,7 @@ export interface UserAccount {
   email: string;
   name: string;
   provider: AuthProviderKind;
+  picture?: string;
   passwordHash?: string;
   passwordSalt?: string;
   workspaceName: string;
@@ -63,6 +73,8 @@ export interface Board {
   trashed?: boolean;
   shared?: boolean;
   joinCode?: string;
+  driveFileId?: string;
+  boardNotes?: string;
   workspace?: string;
   viewportX: number;
   viewportY: number;
@@ -101,6 +113,8 @@ export interface CanvasNode {
   slideOrder?: number | null;
   zIndex: number;
   locked?: boolean;
+  votes?: number;
+  stickyFillHex?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -227,6 +241,69 @@ export const CLOUD_PRESETS: Record<CloudApiPreset, { label: string; url: string;
   GROQ: { label: 'Groq', url: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile' },
   CUSTOM: { label: 'Custom OpenAI-Compatible', url: 'https://api.example.com/v1', model: 'gpt-4o-mini' },
 };
+
+export interface CommentReply {
+  id: string;
+  authorName: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface CanvasComment {
+  id: string;
+  boardId: string;
+  x: number;
+  y: number;
+  nodeId?: string | null;
+  authorName: string;
+  authorPicture?: string;
+  text: string;
+  resolved: boolean;
+  replies: CommentReply[];
+  createdAt: number;
+}
+
+export interface RemoteCursor {
+  clientId: string;
+  name: string;
+  color: string;
+  x: number;
+  y: number;
+  laserTrail?: { x: number; y: number; t: number }[];
+  updatedAt: number;
+}
+
+export interface EmojiReactionEvent {
+  id: string;
+  emoji: string;
+  label: string;
+  senderName: string;
+  xPercent: number;
+  createdAt: number;
+}
+
+export interface CollabTimerState {
+  running: boolean;
+  remainingSec: number;
+  durationSec: number;
+  updatedAt: number;
+}
+
+export const MIRO_STICKY_PALETTE = [
+  '#FFF9B1', '#F5D128', '#F8961E', '#F9C74F', '#D4F5DD', '#A7F3D0',
+  '#B6E8FF', '#7CD4FD', '#D8C7FF', '#C4B5FD', '#FFCCE5', '#FDA4AF',
+  '#FFFFFF', '#E5E7EB', '#FEF08A', '#FDE047', '#FDBA74', '#FB7185',
+  '#86EFAC', '#34D399', '#60A5FA', '#A78BFA', '#F472B6', '#334155',
+] as const;
+
+export const MIRO_REACTIONS = [
+  { emoji: '👍', label: 'Thumbs up' },
+  { emoji: '❤️', label: 'Love it' },
+  { emoji: '🔥', label: 'Fire' },
+  { emoji: '😮', label: 'WOW' },
+  { emoji: '🎉', label: 'Celebrate' },
+  { emoji: '👋', label: 'Hey' },
+] as const;
 
 export function uid(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {

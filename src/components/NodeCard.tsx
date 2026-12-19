@@ -30,6 +30,8 @@ interface NodeCardProps {
   backlinksCount: number;
   aiActive: boolean;
   presentationActive: boolean;
+  votingActive?: boolean;
+  onVoteNode?: (id: string) => void;
   onSelect: (id: string, additive: boolean) => void;
   onDragStartNode: (id: string, e: React.PointerEvent) => void;
   onResizeStartNode: (id: string, e: React.PointerEvent) => void;
@@ -53,6 +55,8 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   backlinksCount,
   aiActive,
   presentationActive,
+  votingActive,
+  onVoteNode,
   onSelect,
   onDragStartNode,
   onResizeStartNode,
@@ -72,6 +76,7 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   const [audioProgress, setAudioProgress] = useState(0);
   const [inlineEditing, setInlineEditing] = useState(false);
   const [inlineTitle, setInlineTitle] = useState(node.title);
+  const [inlineBody, setInlineBody] = useState(node.content);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const longPressTimer = useRef<number | null>(null);
 
@@ -126,26 +131,41 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   const h = node.height * zoom;
   const uiScale = Math.min(1.45, Math.max(0.45, zoom));
 
-  const cardBg =
-    node.type === 'FRAME'
-      ? `${node.colorHex}14`
-      : node.type === 'SHAPE'
-        ? `${node.colorHex}24`
-        : darkTheme
-          ? '#2B2D31'
-          : '#FFFFFF';
+  const isSticky = node.type === 'NOTE' && !!node.stickyFillHex;
+  const isTextNode = node.type === 'TEXT';
+  const cardBg = isTextNode
+    ? 'transparent'
+    : isSticky
+      ? node.stickyFillHex!
+      : node.type === 'FRAME'
+        ? `${node.colorHex}14`
+        : node.type === 'SHAPE'
+          ? `${node.colorHex}24`
+          : darkTheme
+            ? '#2B2D31'
+            : '#FFFFFF';
 
   const borderColor = isSelected
     ? darkTheme
       ? '#38BDF8'
-      : '#2563EB'
-    : node.type === 'FRAME'
-      ? `${node.colorHex}AA`
-      : darkTheme
-        ? '#3F424B'
-        : '#DCE2EC';
+      : '#2888FA'
+    : isTextNode
+      ? 'transparent'
+      : isSticky
+        ? 'rgba(15,23,42,0.12)'
+        : node.type === 'FRAME'
+          ? `${node.colorHex}AA`
+          : darkTheme
+            ? '#3F424B'
+            : '#DCE2EC';
 
-  const textPrimary = darkTheme ? 'text-slate-100' : 'text-slate-900';
+  const textPrimary = isSticky
+    ? node.stickyFillHex === '#334155'
+      ? 'text-white'
+      : 'text-slate-900'
+    : darkTheme
+      ? 'text-slate-100'
+      : 'text-slate-900';
   const textSecondary = darkTheme ? 'text-slate-400' : 'text-slate-500';
   const isCircle = node.type === 'SHAPE' && node.shapeKind === 'CIRCLE';
   const isDiamond = node.type === 'SHAPE' && node.shapeKind === 'DIAMOND';
@@ -187,8 +207,9 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         e.stopPropagation();
         if (node.type === 'FRAME') onOpenSubBoard(node);
         else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
-        else if (node.type === 'SHAPE') {
+        else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
           setInlineTitle(node.title);
+          setInlineBody(node.content);
           setInlineEditing(true);
         } else onOpenEditor(node.id);
       }}
@@ -198,14 +219,18 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         style={{
           backgroundColor: isCustomVectorShape ? 'transparent' : cardBg,
           borderColor: isCustomVectorShape ? 'transparent' : borderColor,
-          borderWidth: isCustomVectorShape ? 0 : isSelected ? 2 : node.type === 'FRAME' ? 2 : 1,
+          borderWidth: isCustomVectorShape || (isTextNode && !isSelected) ? 0 : isSelected ? 2 : node.type === 'FRAME' ? 2 : 1,
           borderRadius: isCircle
             ? '9999px'
-            : node.type === 'SHAPE' && node.shapeKind === 'ROUNDED_RECT'
-              ? `${18 * uiScale}px`
-              : `${10 * uiScale}px`,
+            : isSticky
+              ? `${3 * uiScale}px`
+              : node.type === 'SHAPE' && node.shapeKind === 'ROUNDED_RECT'
+                ? `${18 * uiScale}px`
+                : `${10 * uiScale}px`,
         }}
-        className={`w-full h-full overflow-hidden flex flex-col ${isCustomVectorShape ? '' : 'border shadow-md'} transition-opacity relative`}
+        className={`w-full h-full overflow-hidden flex flex-col ${
+          isCustomVectorShape || isTextNode ? '' : isSticky ? 'border shadow-[0_8px_18px_-4px_rgba(15,23,42,0.22)]' : 'border shadow-md'
+        } transition-opacity relative`}
       >
         {isCustomVectorShape && (
           <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
@@ -275,8 +300,8 @@ export const NodeCard: React.FC<NodeCardProps> = ({
           </svg>
         )}
 
-        {/* Header Bar (for non-shape nodes) */}
-        {node.type !== 'SHAPE' && (
+        {/* Header Bar (for non-shape, non-sticky, non-text nodes) */}
+        {node.type !== 'SHAPE' && node.type !== 'TEXT' && !isSticky && (
           <div
             style={{
               backgroundColor: node.colorHex,
@@ -328,7 +353,60 @@ export const NodeCard: React.FC<NodeCardProps> = ({
             style={{ padding: `${8 * uiScale}px`, fontSize: `${11.5 * uiScale}px` }}
             className={`flex-1 min-h-0 flex flex-col overflow-hidden ${textPrimary}`}
           >
-            {node.type === 'NOTE' && (
+            {node.type === 'TEXT' && (
+              <div
+                style={{
+                  fontSize: `${(node.fontSize ?? 18) * uiScale}px`,
+                  fontWeight: node.fontWeight ?? 'bold',
+                  color: node.textColorHex || (darkTheme ? '#F1F5F9' : '#282C33'),
+                }}
+                className="w-full h-full flex items-center"
+              >
+                {inlineEditing ? (
+                  <textarea
+                    autoFocus
+                    value={inlineTitle}
+                    onChange={(e) => setInlineTitle(e.target.value)}
+                    onBlur={() => {
+                      setInlineEditing(false);
+                      onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
+                    }}
+                    className="w-full h-full bg-white/95 text-slate-900 rounded px-2 py-1 outline-none border border-[#2888FA] resize-none"
+                  />
+                ) : (
+                  <div className="whitespace-pre-wrap leading-snug">{node.title || 'Double-click to edit text'}</div>
+                )}
+              </div>
+            )}
+
+            {node.type === 'NOTE' && isSticky && (
+              <div className="flex flex-col h-full justify-center items-center text-center px-1">
+                {inlineEditing ? (
+                  <textarea
+                    autoFocus
+                    value={inlineBody || inlineTitle}
+                    onChange={(e) => {
+                      setInlineTitle(e.target.value);
+                      setInlineBody(e.target.value);
+                    }}
+                    onBlur={() => {
+                      setInlineEditing(false);
+                      onUpdateNode({ ...node, title: inlineTitle, content: inlineBody, updatedAt: Date.now() }, true);
+                    }}
+                    className="w-full h-full bg-white/80 text-slate-900 rounded p-1.5 text-center outline-none border border-[#2888FA] resize-none"
+                  />
+                ) : (
+                  <div
+                    style={{ fontSize: `${(node.fontSize ?? 14) * uiScale}px` }}
+                    className="font-medium whitespace-pre-wrap leading-snug break-words w-full"
+                  >
+                    {node.content || node.title || 'Double-click sticky'}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {node.type === 'NOTE' && !isSticky && (
               <div className="flex flex-col h-full gap-1.5 overflow-hidden">
                 {node.content && (
                   <p className="whitespace-pre-wrap leading-snug line-clamp-5 opacity-90">
@@ -584,6 +662,28 @@ export const NodeCard: React.FC<NodeCardProps> = ({
           </div>
         )}
       </div>
+
+      {/* Dot Voting Badge (Miro Facilitation Mode) */}
+      {(votingActive || (node.votes ?? 0) > 0) && !presentationActive && (
+        <button
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (votingActive && onVoteNode) onVoteNode(node.id);
+          }}
+          className={`absolute -top-2.5 -right-2.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-md border flex items-center gap-1 z-30 transition-transform ${
+            votingActive ? 'hover:scale-110 cursor-pointer' : 'cursor-default'
+          } ${
+            (node.votes ?? 0) > 0
+              ? 'bg-[#FA7811] text-white border-white'
+              : 'bg-white text-[#282C33] border-[#CED4DB]'
+          }`}
+          title={votingActive ? 'Click to vote (+1)' : `${node.votes} votes`}
+        >
+          <span>👍</span>
+          <span>{node.votes ?? 0}</span>
+        </button>
+      )}
 
       {/* Resize Handle */}
       {isSelected && !presentationActive && (

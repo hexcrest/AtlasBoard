@@ -3,25 +3,33 @@ import {
   AlignHorizontalJustifyCenter,
   ArrowLeft,
   ArrowRight,
+  Check,
   Copy,
   Edit3,
   Focus,
   Link2,
   Map as MapIcon,
   Maximize,
+  MessageSquare,
   Minus,
   Plus,
+  Send,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   AlignmentGuide,
   BoardConnector,
+  CanvasComment,
   CanvasNode,
   CanvasToolMode,
+  EmojiReactionEvent,
   FreehandStroke,
+  GridStyle,
   NodeLink,
   PortSide,
+  RemoteCursor,
   StrokePoint,
   TransformKind,
 } from '../types';
@@ -40,6 +48,19 @@ interface InfiniteCanvasProps {
   penColor: string;
   penWidth: number;
   snapToGrid: boolean;
+  gridStyle?: GridStyle;
+  comments?: CanvasComment[];
+  remoteCursors?: RemoteCursor[];
+  showRemoteCursors?: boolean;
+  reactions?: EmojiReactionEvent[];
+  votingActive?: boolean;
+  onVoteNode?: (id: string) => void;
+  onAddCommentAt?: (worldPos: { x: number; y: number }, text: string) => void;
+  onReplyComment?: (commentId: string, text: string) => void;
+  onToggleResolveComment?: (commentId: string) => void;
+  onDeleteComment?: (commentId: string) => void;
+  onCursorMove?: (worldPos: { x: number; y: number }, laserTrail?: { x: number; y: number; t: number }[]) => void;
+  onDeleteStroke?: (strokeId: string) => void;
   selectedNodeIds: Set<string>;
   selectedConnectorId: string | null;
   spotlightNodeId: string | null;
@@ -94,6 +115,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   penColor,
   penWidth,
   snapToGrid,
+  gridStyle = 'SQUARE',
+  comments = [],
+  remoteCursors = [],
+  showRemoteCursors = true,
+  reactions = [],
+  votingActive = false,
+  onVoteNode,
+  onAddCommentAt,
+  onReplyComment,
+  onToggleResolveComment,
+  onDeleteComment,
+  onCursorMove,
+  onDeleteStroke,
   selectedNodeIds,
   selectedConnectorId,
   spotlightNodeId,
@@ -141,6 +175,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
+  const [laserTrail, setLaserTrail] = useState<{ x: number; y: number; t: number }[]>([]);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [draftCommentPos, setDraftCommentPos] = useState<{ x: number; y: number } | null>(null);
+  const [draftCommentText, setDraftCommentText] = useState('');
+  const [replyText, setReplyText] = useState('');
+  const lastCursorSentRef = useRef(0);
   const [pendingConn, setPendingConn] = useState<{
     fromId: string;
     fromPort: PortSide;
@@ -231,6 +271,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setActiveStroke([{ x: world.x, y: world.y }]);
       return;
     }
+    if (toolMode === 'LASER') {
+      const now = Date.now();
+      const nextTrail = [{ x: world.x, y: world.y, t: now }];
+      setLaserTrail(nextTrail);
+      onCursorMove?.(world, nextTrail);
+      interactionRef.current = { type: 'STROKE', startX: world.x, startY: world.y, startPan: pan };
+      return;
+    }
+    if (toolMode === 'ERASER') {
+      interactionRef.current = { type: 'STROKE', startX: world.x, startY: world.y, startPan: pan };
+      return;
+    }
+    if (toolMode === 'COMMENT') {
+      setActiveCommentId(null);
+      setDraftCommentPos(world);
+      setDraftCommentText('');
+      return;
+    }
 
     // Default SELECT background drag pans smoothly; single click clears selection
     onSelectNodes(new Set());
@@ -252,6 +310,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
 
+    const worldForCursor = screenToWorld(e.clientX, e.clientY);
+    const nowTs = Date.now();
+    if (onCursorMove && nowTs - lastCursorSentRef.current > 45) {
+      lastCursorSentRef.current = nowTs;
+      const freshLaser = laserTrail.filter((pt) => nowTs - pt.t < 1500);
+      onCursorMove(worldForCursor, freshLaser.length ? freshLaser : undefined);
+    }
+
     const st = interactionRef.current;
     if (!st.type) return;
 
@@ -270,7 +336,23 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     if (st.type === 'STROKE') {
-      setActiveStroke((prev) => [...prev, { x: world.x, y: world.y }]);
+      if (toolMode === 'LASER') {
+        const now = Date.now();
+        const nextTrail = [...laserTrail.filter((pt) => now - pt.t < 1400), { x: world.x, y: world.y, t: now }];
+        setLaserTrail(nextTrail);
+        onCursorMove?.(world, nextTrail);
+      } else if (toolMode === 'ERASER') {
+        if (onDeleteStroke) {
+          for (const s of strokes) {
+            if (s.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) < 18 / zoom)) {
+              onDeleteStroke(s.id);
+              break;
+            }
+          }
+        }
+      } else {
+        setActiveStroke((prev) => [...prev, { x: world.x, y: world.y }]);
+      }
       return;
     }
 
@@ -351,6 +433,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     touchPointsRef.current.delete(e.pointerId);
     if (touchPointsRef.current.size < 2) pinchStartRef.current = null;
 
+    const worldForCursor = screenToWorld(e.clientX, e.clientY);
+    const nowTs = Date.now();
+    if (onCursorMove && nowTs - lastCursorSentRef.current > 45) {
+      lastCursorSentRef.current = nowTs;
+      const freshLaser = laserTrail.filter((pt) => nowTs - pt.t < 1500);
+      onCursorMove(worldForCursor, freshLaser.length ? freshLaser : undefined);
+    }
+
     const st = interactionRef.current;
     if (!st.type) return;
 
@@ -381,7 +471,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       onSelectNodes(hitIds);
       setBoxRect(null);
     } else if (st.type === 'STROKE') {
-      if (activeStroke.length >= 2) {
+      if (toolMode === 'LASER') {
+        setTimeout(() => setLaserTrail([]), 1200);
+      } else if (toolMode !== 'ERASER' && activeStroke.length >= 2) {
         onAddStroke(activeStroke, toolMode === 'HIGHLIGHTER');
       }
       setActiveStroke([]);
@@ -415,12 +507,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
   };
 
-  // Adaptive dot grid spacing
-  let spacing = 40;
-  while (spacing * zoom < 18) spacing *= 2;
-  while (spacing * zoom > 90) spacing /= 2;
-  const dotStep = spacing * zoom;
+  // Adaptive grid spacing (Lucidchart Engineering Square Grid + Dot Grid)
+  let spacing = 20;
+  while (spacing * zoom < 14) spacing *= 2;
+  while (spacing * zoom > 64) spacing /= 2;
+  const minorStep = spacing * zoom;
+  const majorStep = minorStep * 5;
   const dotColor = darkTheme ? '#343740' : '#CBD5E1';
+  const minorLineColor = darkTheme ? 'rgba(255,255,255,0.04)' : '#F1F5F9';
+  const majorLineColor = darkTheme ? 'rgba(255,255,255,0.085)' : '#E2E8F0';
+
+  const bgGridImage =
+    gridStyle === 'NONE'
+      ? 'none'
+      : gridStyle === 'DOT'
+        ? `radial-gradient(${dotColor} 1.3px, transparent 1.3px)`
+        : `linear-gradient(to right, ${majorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${majorLineColor} 1px, transparent 1px), linear-gradient(to right, ${minorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${minorLineColor} 1px, transparent 1px)`;
+  const bgGridSize =
+    gridStyle === 'DOT'
+      ? `${minorStep * 2}px ${minorStep * 2}px`
+      : `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`;
+  const bgGridPos =
+    gridStyle === 'DOT'
+      ? `${pan.x}px ${pan.y}px`
+      : `${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px`;
 
   const singleSelected =
     selectedNodeIds.size === 1 ? nodesMap.get(Array.from(selectedNodeIds)[0]) ?? null : null;
@@ -465,14 +575,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         }
       }}
       style={{
-        backgroundColor: darkTheme ? '#1E1F22' : '#F4F6FA',
-        backgroundImage: `radial-gradient(${dotColor} 1.3px, transparent 1.3px)`,
-        backgroundSize: `${dotStep}px ${dotStep}px`,
-        backgroundPosition: `${pan.x}px ${pan.y}px`,
+        backgroundColor: darkTheme ? '#1E1F22' : '#FFFFFF',
+        backgroundImage: bgGridImage,
+        backgroundSize: bgGridSize,
+        backgroundPosition: bgGridPos,
         cursor:
           isSpacePressed || toolMode === 'PAN'
             ? 'grab'
-            : toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'BOX_SELECT'
+            : toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'BOX_SELECT' || toolMode === 'ERASER' || toolMode === 'COMMENT' || toolMode === 'LASER'
               ? 'crosshair'
               : 'default',
       }}
@@ -537,6 +647,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             d = `M ${sx} ${sy} L ${mx} ${sy} L ${mx} ${ey} L ${ex} ${ey}`;
           } else if (c.style === 'STRAIGHT') {
             d = `M ${sx} ${sy} L ${ex} ${ey}`;
+          } else if (c.style === 'SKETCH') {
+            const dx = ex - sx;
+            const dy = ey - sy;
+            const wobbleX = dy * 0.08;
+            const wobbleY = -dx * 0.08;
+            d = `M ${sx} ${sy} Q ${mx + wobbleX} ${my + wobbleY}, ${ex} ${ey}`;
+            mx = 0.25 * sx + 0.5 * (mx + wobbleX) + 0.25 * ex;
+            my = 0.25 * sy + 0.5 * (my + wobbleY) + 0.25 * ey;
           } else {
             const dist = Math.hypot(ex - sx, ey - sy) * 0.42;
             const n1 = portNormal(c.fromPort);
@@ -665,6 +783,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             backlinksCount={backlinksCount}
             aiActive={aiActive}
             presentationActive={presentationActive}
+            votingActive={votingActive}
+            onVoteNode={onVoteNode}
             onSelect={(id, additive) => {
               if (additive) {
                 const next = new Set(selectedNodeIds);
@@ -726,6 +846,223 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           />
         );
       })}
+
+      {/* Laser Pointer SVG Overlay (local + remote) */}
+      {(laserTrail.length >= 2 || remoteCursors.some((rc) => (rc.laserTrail?.length ?? 0) >= 2)) && (
+        <svg className="absolute inset-0 w-full h-full pointer-events-none z-30">
+          {laserTrail.length >= 2 && (
+            <path
+              d={smoothStrokePath(laserTrail, pan, zoom)}
+              fill="none"
+              stroke="#F43F5E"
+              strokeWidth={5}
+              strokeLinecap="round"
+              strokeOpacity={0.85}
+            />
+          )}
+          {remoteCursors.map(
+            (rc) =>
+              rc.laserTrail &&
+              rc.laserTrail.length >= 2 && (
+                <path
+                  key={`laser-${rc.clientId}`}
+                  d={smoothStrokePath(rc.laserTrail, pan, zoom)}
+                  fill="none"
+                  stroke={rc.color}
+                  strokeWidth={5}
+                  strokeLinecap="round"
+                  strokeOpacity={0.8}
+                />
+              ),
+          )}
+        </svg>
+      )}
+
+      {/* Pinned Comments Layer */}
+      {!presentationActive &&
+        comments.map((cm) => {
+          const sx = cm.x * zoom + pan.x;
+          const sy = cm.y * zoom + pan.y;
+          const isOpen = activeCommentId === cm.id;
+          return (
+            <div
+              key={cm.id}
+              style={{ transform: `translate(${sx}px, ${sy}px)` }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute top-0 left-0 z-30"
+            >
+              <button
+                onClick={() => setActiveCommentId(isOpen ? null : cm.id)}
+                className={`w-7 h-7 -translate-x-1/2 -translate-y-full rounded-full rounded-bl-none shadow-lg border-2 border-white flex items-center justify-center text-white transition-transform hover:scale-110 ${
+                  cm.resolved ? 'bg-emerald-500' : 'bg-[#2888FA]'
+                }`}
+                title={`${cm.authorName}: ${cm.text}`}
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+              </button>
+
+              {isOpen && (
+                <div className="mt-1 w-64 rounded-xl bg-white border border-[#DFE3E8] shadow-2xl p-3 text-xs text-[#282C33] z-50">
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="font-bold truncate">{cm.authorName}</span>
+                    <div className="flex items-center gap-1">
+                      {onToggleResolveComment && (
+                        <button
+                          onClick={() => onToggleResolveComment(cm.id)}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-0.5 ${
+                            cm.resolved ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 hover:bg-emerald-50 text-slate-700'
+                          }`}
+                        >
+                          <Check className="w-3 h-3" /> {cm.resolved ? 'Resolved' : 'Resolve'}
+                        </button>
+                      )}
+                      {onDeleteComment && (
+                        <button
+                          onClick={() => {
+                            onDeleteComment(cm.id);
+                            setActiveCommentId(null);
+                          }}
+                          className="p-0.5 text-rose-500 hover:bg-rose-50 rounded"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                      <button onClick={() => setActiveCommentId(null)} className="p-0.5 text-slate-400 hover:text-slate-700">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[12px] text-[#282C33] bg-[#FAFBFC] rounded-lg p-2 border border-[#F2F3F5]">
+                    {cm.text}
+                  </p>
+                  {cm.replies.length > 0 && (
+                    <div className="mt-2 space-y-1.5 max-h-28 overflow-y-auto">
+                      {cm.replies.map((r) => (
+                        <div key={r.id} className="pl-2 border-l-2 border-[#2888FA]/40">
+                          <span className="font-semibold text-[11px]">{r.authorName}: </span>
+                          <span className="text-[11px] text-[#4B5563]">{r.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {onReplyComment && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!replyText.trim()) return;
+                        onReplyComment(cm.id, replyText.trim());
+                        setReplyText('');
+                      }}
+                      className="mt-2 flex gap-1.5"
+                    >
+                      <input
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder="Reply..."
+                        className="flex-1 rounded border border-[#CED4DB] px-2 py-1 text-[11px] outline-none focus:border-[#2888FA]"
+                      />
+                      <button type="submit" className="px-2 py-1 rounded bg-[#2888FA] text-white">
+                        <Send className="w-3 h-3" />
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+
+      {/* Draft Comment Input Bubble */}
+      {draftCommentPos && (
+        <div
+          style={{
+            transform: `translate(${draftCommentPos.x * zoom + pan.x}px, ${draftCommentPos.y * zoom + pan.y}px)`,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-0 left-0 z-40 w-64 rounded-xl bg-white border border-[#2888FA] shadow-2xl p-3 text-xs"
+        >
+          <div className="flex items-center justify-between mb-1.5 font-bold text-[#282C33]">
+            <span>New Comment</span>
+            <button onClick={() => setDraftCommentPos(null)}>
+              <X className="w-3.5 h-3.5 text-[#6B7280]" />
+            </button>
+          </div>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!draftCommentText.trim() || !onAddCommentAt) return;
+              onAddCommentAt(draftCommentPos, draftCommentText.trim());
+              setDraftCommentPos(null);
+              setDraftCommentText('');
+            }}
+            className="flex flex-col gap-2"
+          >
+            <textarea
+              autoFocus
+              rows={2}
+              value={draftCommentText}
+              onChange={(e) => setDraftCommentText(e.target.value)}
+              placeholder="Write feedback or @mention..."
+              className="w-full rounded border border-[#CED4DB] p-2 text-xs text-[#282C33] outline-none focus:border-[#2888FA] resize-none"
+            />
+            <div className="flex justify-end gap-1.5">
+              <button
+                type="button"
+                onClick={() => setDraftCommentPos(null)}
+                className="px-2.5 py-1 rounded border border-[#CED4DB] text-[#282C33]"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-3 py-1 rounded bg-[#2888FA] text-white font-semibold">
+                Post
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Live Remote Collaborator Cursors */}
+      {showRemoteCursors &&
+        remoteCursors.map((rc) => {
+          const sx = rc.x * zoom + pan.x;
+          const sy = rc.y * zoom + pan.y;
+          return (
+            <div
+              key={rc.clientId}
+              style={{ transform: `translate(${sx}px, ${sy}px)` }}
+              className="absolute top-0 left-0 pointer-events-none z-40 transition-transform duration-75"
+            >
+              <svg width="18" height="18" viewBox="0 0 18 18" className="drop-shadow">
+                <path
+                  d="M2 2 L7 15 L9.5 9.5 L15 7 Z"
+                  fill={rc.color}
+                  stroke="#FFFFFF"
+                  strokeWidth="1.5"
+                />
+              </svg>
+              <div
+                style={{ backgroundColor: rc.color }}
+                className="ml-3 -mt-1 px-2 py-0.5 rounded-full text-[10px] font-bold text-white shadow whitespace-nowrap"
+              >
+                {rc.name}
+              </div>
+            </div>
+          );
+        })}
+
+      {/* Floating Miro Emoji Reactions */}
+      {reactions.map((ev) => (
+        <div
+          key={ev.id}
+          style={{ left: `${ev.xPercent}%`, bottom: '84px' }}
+          className="absolute pointer-events-none z-50 flex flex-col items-center animate-bounce"
+        >
+          <span className="text-3xl drop-shadow-md">{ev.emoji}</span>
+          <span className="px-1.5 py-0.5 rounded-full bg-black/75 text-white text-[10px] font-semibold">
+            {ev.senderName}
+          </span>
+        </div>
+      ))}
 
       {/* Floating Transform Selection + Quick Actions Bar (Top-Center to avoid Minimap/Zoom overlap) */}
       {!presentationActive && selectedNodeIds.size > 0 && (

@@ -3,6 +3,7 @@ import {
   Bell,
   ChevronDown,
   Clock,
+  Cloud,
   Copy,
   FilePlus2,
   Folder as FolderIcon,
@@ -10,12 +11,15 @@ import {
   Grid,
   HelpCircle,
   LayoutTemplate,
+  Link2,
   List,
   LogOut,
   MoreHorizontal,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
+  Settings,
   Share2,
   Sparkles,
   Star,
@@ -27,7 +31,15 @@ import { Board, BoardConnector, CanvasNode, Folder, UserAccount } from '../types
 import { STARTER_TEMPLATES, StarterTemplate } from '../utils/templates';
 import { AtlasIconMark, AtlasWordmark } from './AtlasBrand';
 
-export type HomeFolderView = 'recent' | 'my-documents' | 'starred' | 'shared' | 'templates' | 'trash' | string;
+export type HomeFolderView =
+  | 'recent'
+  | 'my-documents'
+  | 'google-drive'
+  | 'starred'
+  | 'shared'
+  | 'templates'
+  | 'trash'
+  | string;
 
 interface DocumentsHomeProps {
   user: UserAccount;
@@ -36,6 +48,11 @@ interface DocumentsHomeProps {
   boards: Board[];
   allNodes: CanvasNode[];
   allConnectors: BoardConnector[];
+  driveConnected: boolean;
+  driveSyncing: boolean;
+  onSyncGoogleDrive: () => void;
+  onConnectGoogleDrive: () => void;
+  onOpenCloudSettings: () => void;
   onSelectFolder: (folderId: HomeFolderView) => void;
   onOpenBoard: (boardId: string, openAiOnLaunch?: boolean) => void;
   onCreateBlankBoard: (folderId?: string | null, openAiOnLaunch?: boolean) => void;
@@ -60,6 +77,11 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
   boards,
   allNodes,
   allConnectors,
+  driveConnected,
+  driveSyncing,
+  onSyncGoogleDrive,
+  onConnectGoogleDrive,
+  onOpenCloudSettings,
   onSelectFolder,
   onOpenBoard,
   onCreateBlankBoard,
@@ -106,6 +128,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
       list = list.filter((b) => !b.trashed);
       if (activeFolder === 'starred') list = list.filter((b) => b.starred);
       else if (activeFolder === 'shared') list = list.filter((b) => b.shared);
+      else if (activeFolder === 'google-drive') list = list.filter((b) => !!b.driveFileId);
       else if (activeFolder !== 'recent' && activeFolder !== 'my-documents' && activeFolder !== 'templates') {
         list = list.filter((b) => b.folderId === activeFolder);
       }
@@ -133,6 +156,8 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
         return 'Starred';
       case 'shared':
         return 'Shared with me';
+      case 'google-drive':
+        return 'Google Drive (AtlasBoard/)';
       case 'templates':
         return 'Templates';
       case 'trash':
@@ -268,6 +293,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
             {[
               { id: 'recent', label: 'Recent', icon: Clock },
               { id: 'my-documents', label: 'My Documents', icon: FilePlus2 },
+              { id: 'google-drive', label: 'Google Drive', icon: Cloud },
               { id: 'starred', label: 'Starred', icon: Star },
               { id: 'shared', label: 'Shared with me', icon: Users },
               { id: 'templates', label: 'Templates', icon: LayoutTemplate },
@@ -328,12 +354,40 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
         </div>
 
         {/* Workspace Footer */}
-        <div className="p-3 border-t border-[#DFE3E8] text-xs bg-[#FAFBFC]">
+        <div className="p-3 border-t border-[#DFE3E8] text-xs bg-[#FAFBFC] space-y-2">
           <div className="flex items-center justify-between font-semibold text-[#282C33]">
             <span>All Features Free</span>
-            <span className="text-[11px] text-emerald-600 font-bold">Offline Ready</span>
+            <span className={`text-[11px] font-bold ${driveConnected ? 'text-emerald-600' : 'text-[#2888FA]'}`}>
+              {driveConnected ? 'Drive Synced' : 'Online Ready'}
+            </span>
           </div>
-          <p className="text-[11px] text-[#6B7280] mt-0.5">{topDocuments.filter((b) => !b.trashed).length} active documents</p>
+          <div className="flex items-center gap-1.5">
+            {driveConnected ? (
+              <button
+                onClick={onSyncGoogleDrive}
+                disabled={driveSyncing}
+                className="flex-1 py-1.5 px-2 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[11px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <RefreshCw className={`w-3 h-3 text-[#2888FA] ${driveSyncing ? 'animate-spin' : ''}`} />
+                {driveSyncing ? 'Syncing Drive...' : 'Sync Google Drive'}
+              </button>
+            ) : (
+              <button
+                onClick={onConnectGoogleDrive}
+                className="flex-1 py-1.5 px-2 rounded-md bg-[#2888FA] hover:bg-[#1071E5] text-white text-[11px] font-semibold flex items-center justify-center gap-1.5"
+              >
+                <Cloud className="w-3 h-3" /> Connect Google Drive
+              </button>
+            )}
+            <button
+              onClick={onOpenCloudSettings}
+              className="p-1.5 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[#4B5563]"
+              title="Google Drive & Realtime Settings"
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <p className="text-[11px] text-[#6B7280]">{topDocuments.filter((b) => !b.trashed).length} active documents</p>
         </div>
       </aside>
 
@@ -364,12 +418,16 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                 onClick={() => setShowUserMenu((v) => !v)}
                 className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[#DFE3E8] hover:bg-[#FAFBFC]"
               >
-                <span
-                  style={{ backgroundColor: user.avatarColor }}
-                  className="w-7 h-7 rounded-full text-white text-xs font-bold flex items-center justify-center"
-                >
-                  {userInitials}
-                </span>
+                {user.picture ? (
+                  <img src={user.picture} alt={user.name} className="w-7 h-7 rounded-full object-cover" />
+                ) : (
+                  <span
+                    style={{ backgroundColor: user.avatarColor }}
+                    className="w-7 h-7 rounded-full text-white text-xs font-bold flex items-center justify-center"
+                  >
+                    {userInitials}
+                  </span>
+                )}
                 <span className="hidden sm:inline text-xs font-semibold">{user.name}</span>
                 <ChevronDown className="w-3.5 h-3.5 opacity-60" />
               </button>
@@ -534,8 +592,13 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                                 {doc.title}
                               </span>
                             </div>
-                            <div className="text-[11px] text-[#6B7280] mt-0.5">
-                              Edited {new Date(doc.updatedAt).toLocaleDateString()}
+                            <div className="text-[11px] text-[#6B7280] mt-0.5 flex items-center gap-1.5">
+                              <span>Edited {new Date(doc.updatedAt).toLocaleDateString()}</span>
+                              {doc.driveFileId && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded bg-blue-50 text-[#2888FA] font-semibold text-[10px]">
+                                  <Cloud className="w-2.5 h-2.5" /> Drive
+                                </span>
+                              )}
                             </div>
                           </div>
 

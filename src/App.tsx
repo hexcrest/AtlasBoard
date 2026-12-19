@@ -4,18 +4,26 @@ import {
   BoxSelect,
   BrainCircuit,
   Check,
-  Code2,
+  Cloud,
   ClipboardPaste,
+  Code2,
+  Columns3,
   Eraser,
+  Eye,
   FileText,
+  Flame,
   FolderPlus,
+  Grid,
   Hand,
+  HelpCircle,
   Highlighter,
   History,
   ImagePlus,
   LayoutGrid,
   Link2,
   LogOut,
+  Menu,
+  MessageSquare,
   Mic,
   Moon,
   MousePointer2,
@@ -23,31 +31,42 @@ import {
   PenTool,
   Plus,
   Presentation,
+  Radio,
   Redo2,
   Search,
   Share2,
+  Smile,
   Sparkles,
   StickyNote,
   Sun,
+  Timer,
+  Type,
   Undo2,
+  Users,
+  Vote,
   X,
 } from 'lucide-react';
 import {
   AiChatMessage,
   AiSettings,
-  AuthProviderKind,
   Board,
   BoardConnector,
   BoardSnapshot,
   BoardViewMode,
   CARD_PALETTE,
+  CanvasComment,
   CanvasNode,
   CanvasToolMode,
+  CollabTimerState,
   ConnectorStyle,
+  EmojiReactionEvent,
   Folder,
   FreehandStroke,
+  GridStyle,
+  MIRO_REACTIONS,
   NodeLink,
   PortSide,
+  RemoteCursor,
   ShapeKind,
   SnapshotPayload,
   StrokePoint,
@@ -56,6 +75,20 @@ import {
   generateJoinCode,
   uid,
 } from './types';
+import {
+  getValidDriveAccessToken,
+  hasGoogleClientId,
+  listDriveBoards,
+  loadBoardFromDrive,
+  saveBoardToDrive,
+  signInWithGooglePopup,
+} from './services/googleDrive';
+import {
+  CollabRoomSession,
+  fetchSharedBoardFromCloud,
+  publishBoardToCloud,
+} from './services/realtimeCollab';
+import { CloudSetupModal, MiroStickyPopover, ShareBoardModal } from './components/CloudSyncModals';
 import { DEFAULT_AI_SETTINGS, dbStore } from './storage/indexedDb';
 import {
   clearSession,
@@ -160,13 +193,40 @@ export function App() {
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('SELECT');
   const [viewMode, setViewMode] = useState<BoardViewMode>('CANVAS');
+  const [gridStyle, setGridStyle] = useState<GridStyle>('SQUARE');
   const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('BEZIER');
   const [penColor, setPenColor] = useState('#FA7811');
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
   const [spotlightNodeId, setSpotlightNodeId] = useState<string | null>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
-  const [showShapeDrawer, setShowShapeDrawer] = useState(true);
+  const [showShapeDrawer, setShowShapeDrawer] = useState(false);
+
+  // Google Drive & Online Real-Time Collaboration state
+  const [driveConnected, setDriveConnected] = useState(() => Boolean(getValidDriveAccessToken()));
+  const [driveSyncing, setDriveSyncing] = useState(false);
+  const [showCloudSetup, setShowCloudSetup] = useState(false);
+  const [cloudSynced, setCloudSynced] = useState(false);
+  const [boardComments, setBoardComments] = useState<CanvasComment[]>([]);
+  const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
+  const [showRemoteCursors, setShowRemoteCursors] = useState(true);
+  const [peerCount, setPeerCount] = useState(1);
+  const [reactions, setReactions] = useState<EmojiReactionEvent[]>([]);
+  const [votingActive, setVotingActive] = useState(false);
+  const [collabTimer, setCollabTimer] = useState<CollabTimerState>({
+    running: false,
+    remainingSec: 300,
+    durationSec: 300,
+    updatedAt: Date.now(),
+  });
+  const [showStickyPopover, setShowStickyPopover] = useState(false);
+  const [showFacilitationPopover, setShowFacilitationPopover] = useState(false);
+  const [showBurgerMenu, setShowBurgerMenu] = useState(false);
+  const [showBoardNotes, setShowBoardNotes] = useState(false);
+  const [boardNotesDraft, setBoardNotesDraft] = useState('');
+  const [showHelpModal, setShowHelpModal] = useState(false);
+  const collabSessionRef = useRef<CollabRoomSession | null>(null);
+  const clientIdRef = useRef(uid());
 
   // Modals & side panels
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
@@ -260,7 +320,23 @@ export function App() {
       const initialRoute = parseHashRoute(Boolean(user));
       setRoute(initialRoute);
       if (initialRoute.view === 'document') {
-        const doc = bList.find((b) => b.id === initialRoute.documentId);
+        let doc = bList.find((b) => b.id === initialRoute.documentId);
+        if (!doc) {
+          const remote = await fetchSharedBoardFromCloud(initialRoute.documentId);
+          if (remote) {
+            doc = {
+              ...remote.board,
+              ownerId: user?.id ?? remote.board.ownerId,
+              shared: true,
+            };
+            await dbStore.saveBoard(doc);
+            await dbStore.replaceBoardContent(doc.id, remote.nodes, remote.connectors, remote.strokes);
+            if (remote.comments?.length) {
+              await dbStore.setPref(`comments_${doc.id}`, remote.comments);
+            }
+            await reloadWorkspaceData();
+          }
+        }
         if (doc) {
           setActiveBoardId(doc.id);
           setPan({ x: doc.viewportX, y: doc.viewportY });
@@ -301,6 +377,206 @@ export function App() {
   const boardSnapshots = useMemo(
     () => allSnapshots.filter((s) => s.boardId === activeBoardId).sort((a, b) => b.createdAt - a.createdAt),
     [allSnapshots, activeBoardId]
+  );
+
+  // Google Drive connect & sync helpers
+  const syncSingleBoardToDrive = useCallback(
+    async (targetBoard: Board, silent = false) => {
+      const tok = getValidDriveAccessToken();
+      if (!tok) {
+        if (!silent) setShowCloudSetup(true);
+        return;
+      }
+      setDriveSyncing(true);
+      try {
+        const bNodes = allNodes.filter((n) => n.boardId === targetBoard.id);
+        const bConns = allConnectors.filter((c) => c.boardId === targetBoard.id);
+        const bStrokes = allStrokes.filter((s) => s.boardId === targetBoard.id);
+        const bComments = (await dbStore.getPref<CanvasComment[]>(`comments_${targetBoard.id}`)) || [];
+        const { fileId, syncedAt } = await saveBoardToDrive(tok, {
+          board: targetBoard,
+          nodes: bNodes,
+          connectors: bConns,
+          strokes: bStrokes,
+          comments: bComments,
+        });
+        const updated: Board = { ...targetBoard, driveFileId: fileId, updatedAt: syncedAt };
+        await dbStore.saveBoard(updated);
+        setAllBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        if (!silent) showToast('Saved to Google Drive (AtlasBoard/)');
+      } catch (err) {
+        if (!silent) showToast(`Drive Error: ${(err as Error).message}`);
+      } finally {
+        setDriveSyncing(false);
+      }
+    },
+    [allNodes, allConnectors, allStrokes, showToast],
+  );
+
+  const syncAllFromGoogleDrive = useCallback(async () => {
+    const tok = getValidDriveAccessToken();
+    if (!tok || !currentUser) return;
+    setDriveSyncing(true);
+    try {
+      const files = await listDriveBoards(tok);
+      let importedCount = 0;
+      for (const f of files) {
+        const payload = await loadBoardFromDrive(tok, f.id);
+        const local = allBoards.find((b) => b.id === payload.board.id || b.driveFileId === f.id);
+        if (!local || payload.syncedAt > (local.updatedAt || 0)) {
+          const syncedBoard: Board = {
+            ...payload.board,
+            ownerId: currentUser.id,
+            driveFileId: f.id,
+          };
+          await dbStore.saveBoard(syncedBoard);
+          await dbStore.replaceBoardContent(
+            syncedBoard.id,
+            payload.nodes || [],
+            payload.connectors || [],
+            payload.strokes || [],
+          );
+          if (payload.comments?.length) {
+            await dbStore.setPref(`comments_${syncedBoard.id}`, payload.comments);
+          }
+          importedCount++;
+        }
+      }
+      await reloadWorkspaceData();
+      showToast(
+        importedCount > 0
+          ? `Synced ${importedCount} board(s) from Google Drive`
+          : `Google Drive AtlasBoard/ folder up to date (${files.length} files)`,
+      );
+    } catch (err) {
+      showToast(`Drive Sync: ${(err as Error).message}`);
+    } finally {
+      setDriveSyncing(false);
+    }
+  }, [allBoards, currentUser, reloadWorkspaceData, showToast]);
+
+  const handleConnectGoogleDrive = useCallback(async () => {
+    if (!hasGoogleClientId()) {
+      setShowCloudSetup(true);
+      return;
+    }
+    try {
+      const { profile } = await signInWithGooglePopup('consent');
+      setDriveConnected(true);
+      if (currentUser && (profile.picture || profile.name)) {
+        const updatedUser: UserAccount = {
+          ...currentUser,
+          name: profile.name || currentUser.name,
+          picture: profile.picture || currentUser.picture,
+        };
+        await dbStore.saveUser(updatedUser);
+        setCurrentUser(updatedUser);
+      }
+      await syncAllFromGoogleDrive();
+    } catch (err) {
+      showToast((err as Error).message);
+    }
+  }, [currentUser, syncAllFromGoogleDrive, showToast]);
+
+  // Load comments & connect realtime session whenever active board changes
+  useEffect(() => {
+    if (!activeBoardId) {
+      setBoardComments([]);
+      return;
+    }
+    void dbStore.getPref<CanvasComment[]>(`comments_${activeBoardId}`).then((saved) => {
+      setBoardComments(saved || []);
+    });
+    const b = allBoards.find((x) => x.id === activeBoardId);
+    setBoardNotesDraft(b?.boardNotes || '');
+  }, [activeBoardId]);
+
+  useEffect(() => {
+    if (route.view !== 'document' || !activeBoardId || !currentUser) {
+      collabSessionRef.current?.disconnect();
+      collabSessionRef.current = null;
+      setRemoteCursors([]);
+      setPeerCount(1);
+      return;
+    }
+    const session = new CollabRoomSession(
+      activeBoardId,
+      clientIdRef.current,
+      currentUser.name,
+      currentUser.avatarColor,
+      {
+        onCursorsChange: (list) => setRemoteCursors(list),
+        onReaction: (ev) => {
+          setReactions((prev) => [...prev.slice(-12), ev]);
+          window.setTimeout(() => {
+            setReactions((prev) => prev.filter((x) => x.id !== ev.id));
+          }, 2600);
+        },
+        onTimerSync: (tm) => setCollabTimer(tm),
+        onBoardPatch: (snap) => {
+          void dbStore
+            .replaceBoardContent(activeBoardId, snap.nodes, snap.connectors, snap.strokes)
+            .then(() => {
+              setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...snap.nodes]);
+              setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== activeBoardId), ...snap.connectors]);
+              setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== activeBoardId), ...snap.strokes]);
+              if (snap.comments) setBoardComments(snap.comments);
+            });
+        },
+        onCommentAdded: (cm) => {
+          setBoardComments((prev) => {
+            const next = [...prev.filter((x) => x.id !== cm.id), cm];
+            void dbStore.setPref(`comments_${activeBoardId}`, next);
+            return next;
+          });
+        },
+        onPeerCountChange: (count) => setPeerCount(count),
+      },
+    );
+    session.connect();
+    collabSessionRef.current = session;
+    return () => {
+      session.disconnect();
+      collabSessionRef.current = null;
+    };
+  }, [route.view, activeBoardId, currentUser]);
+
+  // Shared board timer tick
+  useEffect(() => {
+    if (!collabTimer.running) return;
+    const id = window.setInterval(() => {
+      setCollabTimer((prev) => {
+        if (!prev.running) return prev;
+        if (prev.remainingSec <= 1) {
+          showToast('Timer finished!');
+          return { ...prev, running: false, remainingSec: 0, updatedAt: Date.now() };
+        }
+        return { ...prev, remainingSec: prev.remainingSec - 1, updatedAt: Date.now() };
+      });
+    }, 1000);
+    return () => clearInterval(id);
+  }, [collabTimer.running, showToast]);
+
+  const broadcastCurrentBoard = useCallback(
+    (overrideNodes?: CanvasNode[], overrideConns?: BoardConnector[], overrideStrokes?: FreehandStroke[], overrideComments?: CanvasComment[]) => {
+      const b = allBoards.find((x) => x.id === activeBoardId);
+      if (!b) return;
+      const snap = {
+        board: b,
+        nodes: overrideNodes ?? boardNodes,
+        connectors: overrideConns ?? boardConnectors,
+        strokes: overrideStrokes ?? boardStrokes,
+        comments: overrideComments ?? boardComments,
+        updatedAt: Date.now(),
+      };
+      collabSessionRef.current?.sendBoardPatch(snap);
+      if (b.shared) {
+        void publishBoardToCloud(snap).then((ok) => {
+          if (ok) setCloudSynced(true);
+        });
+      }
+    },
+    [allBoards, activeBoardId, boardNodes, boardConnectors, boardStrokes, boardComments],
   );
 
   // Root document & its multi-page tabs (Page 1, Page 2, ...)
@@ -513,6 +789,8 @@ export function App() {
   const handleAuthenticated = useCallback(
     async (user: UserAccount) => {
       setCurrentUser(user);
+      const hasDrive = Boolean(getValidDriveAccessToken());
+      setDriveConnected(hasDrive);
       await reloadWorkspaceData();
       if (pendingTemplateId) {
         const tpl = STARTER_TEMPLATES.find((t) => t.id === pendingTemplateId);
@@ -563,14 +841,22 @@ export function App() {
       let targetX = Math.round((partial.x ?? c.x - w / 2) / 20) * 20;
       let targetY = Math.round((partial.y ?? c.y - h / 2) / 20) * 20;
       if (partial.x === undefined && partial.y === undefined) {
-        let guard = 0;
-        while (
-          guard < 12 &&
-          boardNodes.some((n) => Math.abs(n.x - targetX) < 28 && Math.abs(n.y - targetY) < 28)
-        ) {
-          targetX += 40;
-          targetY += 40;
-          guard++;
+        const startX = targetX;
+        let step = 0;
+        const overlapsExisting = (tx: number, ty: number) =>
+          boardNodes.some(
+            (n) =>
+              n.x < tx + w + 20 &&
+              n.x + n.width + 20 > tx &&
+              n.y < ty + h + 20 &&
+              n.y + n.height + 20 > ty,
+          );
+        while (step < 18 && overlapsExisting(targetX, targetY)) {
+          step++;
+          const col = step % 3;
+          const row = Math.floor(step / 3);
+          targetX = startX + col * (Math.round((w + 40) / 20) * 20);
+          targetY = Math.round((c.y - h / 2) / 20) * 20 + row * (Math.round((h + 40) / 20) * 20);
         }
       }
       const node: CanvasNode = {
@@ -933,9 +1219,18 @@ export function App() {
       <AuthScreen
         onAuthenticated={(user) => void handleAuthenticated(user)}
         onJoinCodeSubmit={async (code) => {
-          const target = allBoards.find((b) => b.joinCode === code && !b.trashed);
+          let target = allBoards.find((b) => b.joinCode === code && !b.trashed);
+          if (!target) {
+            const remote = await fetchSharedBoardFromCloud(code);
+            if (remote) {
+              target = { ...remote.board, shared: true };
+              await dbStore.saveBoard(target);
+              await dbStore.replaceBoardContent(target.id, remote.nodes, remote.connectors, remote.strokes);
+              if (remote.comments?.length) await dbStore.setPref(`comments_${target.id}`, remote.comments);
+            }
+          }
           if (!target) return false;
-          const guest = await loginOrRegisterWithProvider({ provider: 'google', email: 'guest@gmail.com', name: 'Guest Viewer', rememberMe: true });
+          const guest = await loginOrRegisterWithProvider({ provider: 'google', email: 'guest@gmail.com', name: 'Guest Collaborator', rememberMe: true });
           setCurrentUser(guest);
           await reloadWorkspaceData();
           await openDocument(target.id);
@@ -949,14 +1244,20 @@ export function App() {
   // Route 3: Documents Home (lucid.app/documents#/home?folder_id=recent)
   if (route.view === 'home') {
     return (
-      <DocumentsHome
-        user={currentUser}
-        activeFolder={route.folderId}
-        folders={folders}
-        boards={allBoards}
-        allNodes={allNodes}
-        allConnectors={allConnectors}
-        onSelectFolder={(folderId) => navigate({ view: 'home', folderId })}
+      <>
+        <DocumentsHome
+          user={currentUser}
+          activeFolder={route.folderId}
+          folders={folders}
+          boards={allBoards}
+          allNodes={allNodes}
+          allConnectors={allConnectors}
+          driveConnected={driveConnected}
+          driveSyncing={driveSyncing}
+          onSyncGoogleDrive={() => void syncAllFromGoogleDrive()}
+          onConnectGoogleDrive={() => void handleConnectGoogleDrive()}
+          onOpenCloudSettings={() => setShowCloudSetup(true)}
+          onSelectFolder={(folderId) => navigate({ view: 'home', folderId })}
         onOpenBoard={(id, openAi) => void openDocument(id, { openAi })}
         onCreateBlankBoard={(folderId, openAi) => void createBlankBoard(folderId, openAi)}
         onCreateFromTemplate={(tpl) => void createFromTemplate(tpl)}
@@ -1062,6 +1363,18 @@ export function App() {
           navigate({ view: 'login' });
         }}
       />
+        {showCloudSetup && (
+          <CloudSetupModal
+            driveConnected={driveConnected}
+            onConnectDrive={handleConnectGoogleDrive}
+            onSyncDrive={syncAllFromGoogleDrive}
+            onClose={() => {
+              setDriveConnected(Boolean(getValidDriveAccessToken()));
+              setShowCloudSetup(false);
+            }}
+          />
+        )}
+      </>
     );
   }
 
@@ -1100,12 +1413,12 @@ export function App() {
         }}
       />
 
-      {/* Top Lucidchart Editor Header + Formatting Bar */}
+      {/* Top Lucidchart + Miro Collaboration Editor Header + Formatting Bar */}
       {!presentationActive && (
-        <header className={`border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+        <header className={`relative z-50 border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
           {/* Top Document Bar */}
-          <div className="h-12 px-3 flex items-center justify-between gap-3 border-b border-slate-500/15">
-            <div className="flex items-center gap-2.5 min-w-0">
+          <div className="h-12 px-3 flex items-center justify-between gap-2 border-b border-slate-500/15">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 onClick={() => {
                   void commitViewport();
@@ -1114,8 +1427,15 @@ export function App() {
                 className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center gap-1.5 text-xs font-semibold"
                 title="Back to Documents Home"
               >
-                <ArrowLeft className="w-4 h-4" />
-                <AtlasIconMark size={20} />
+                <AtlasIconMark size={22} />
+              </button>
+
+              <button
+                onClick={() => setShowShapeDrawer((v) => !v)}
+                className={`p-1.5 rounded-lg ${showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'}`}
+                title="Toggle Shapes & Media Panel"
+              >
+                <PanelLeft className="w-4 h-4" />
               </button>
 
               {editingDocTitle && activeBoard ? (
@@ -1143,37 +1463,261 @@ export function App() {
                     setDocTitleDraft(activeBoard.title);
                     setEditingDocTitle(true);
                   }}
-                  className="font-bold text-sm truncate hover:underline"
+                  className="font-bold text-sm truncate hover:underline max-w-[180px]"
                   title="Click to rename document"
                 >
-                  {activeBoard?.title ?? 'Blank document'}
+                  {activeBoard?.title ?? 'Untitled'}
                 </button>
               )}
 
-              <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 text-[10px] font-bold">
-                <Check className="w-3 h-3" /> Saved
-              </span>
+              {/* Lucidchart Draft / Live Status Pill */}
+              <button
+                onClick={async () => {
+                  if (!activeBoard) return;
+                  const updated = { ...activeBoard, shared: !activeBoard.shared, updatedAt: Date.now() };
+                  await dbStore.saveBoard(updated);
+                  setAllBoards((p) => p.map((b) => (b.id === updated.id ? updated : b)));
+                  if (updated.shared) {
+                    const ok = await publishBoardToCloud({
+                      board: updated,
+                      nodes: boardNodes,
+                      connectors: boardConnectors,
+                      strokes: boardStrokes,
+                      comments: boardComments,
+                      updatedAt: Date.now(),
+                    });
+                    setCloudSynced(ok);
+                    showToast('Board is Live for collaborators');
+                  } else {
+                    showToast('Switched to Draft');
+                  }
+                }}
+                className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                  activeBoard?.shared
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                    : darkTheme
+                      ? 'bg-[#2B2D31] border-[#3F424B] text-slate-300'
+                      : 'bg-[#F2F3F5] border-[#DFE3E8] text-[#4B5563]'
+                }`}
+                title="Toggle Draft / Live Collaboration Status"
+              >
+                <span className={`w-2 h-2 rounded-full ${activeBoard?.shared ? 'bg-emerald-500' : 'bg-[#635DFF]'}`} />
+                {activeBoard?.shared ? 'Live' : 'Draft'}
+              </button>
+
+              {/* Hamburger Menu */}
+              <div className="relative">
+                <button
+                  onClick={() => setShowBurgerMenu((v) => !v)}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                  title="Board Menu"
+                >
+                  <Menu className="w-4 h-4" />
+                </button>
+                {showBurgerMenu && (
+                  <div className="absolute left-0 mt-1.5 w-52 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowTemplates(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <LayoutGrid className="w-3.5 h-3.5 text-[#FA7811]" /> Templates Library
+                    </button>
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowSnapshots(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <History className="w-3.5 h-3.5 text-[#635DFF]" /> Version History
+                    </button>
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowExport(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-emerald-600" /> Export (.atlas, PNG, PDF, MD)
+                    </button>
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowCloudSetup(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <Cloud className="w-3.5 h-3.5 text-[#2888FA]" /> Google Drive &amp; Cloud Setup
+                    </button>
+                    <hr className="my-1 border-[#F2F3F5]" />
+                    <button
+                      onClick={() => {
+                        setShowBurgerMenu(false);
+                        navigate({ view: 'home', folderId: 'recent' });
+                      }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Documents Home
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Google Drive Sync Indicator */}
+              <button
+                onClick={() => {
+                  if (activeBoard && driveConnected) void syncSingleBoardToDrive(activeBoard);
+                  else setShowCloudSetup(true);
+                }}
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
+                title={driveConnected ? 'Save board to Google Drive AtlasBoard/ folder' : 'Connect Google Drive'}
+              >
+                <Cloud className={`w-4 h-4 ${driveConnected ? 'text-[#2888FA]' : 'opacity-50'} ${driveSyncing ? 'animate-pulse' : ''}`} />
+                <span className="hidden lg:inline">
+                  {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : driveConnected ? 'Save to Drive' : 'Cloud Setup'}
+                </span>
+              </button>
             </div>
 
+            {/* Right Cluster: Miro Facilitation + Cursors + Avatar + Present + Share + Copy Link */}
             <div className="flex items-center gap-1.5 text-xs">
-              {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
+              {/* Miro Facilitation & Reactions Bar */}
+              <div className="relative">
                 <button
-                  key={vm}
-                  onClick={() => setViewMode(vm)}
-                  className={`hidden md:inline-flex px-2.5 py-1 rounded-lg font-medium ${
-                    viewMode === vm ? 'bg-[#282C33] text-white font-bold' : 'hover:bg-slate-500/15'
+                  onClick={() => setShowFacilitationPopover((v) => !v)}
+                  className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-medium transition-colors ${
+                    collabTimer.running || votingActive || toolMode === 'LASER'
+                      ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
+                      : darkTheme
+                        ? 'border-[#3F424B] hover:bg-[#2B2D31]'
+                        : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
                   }`}
+                  title="Reactions, Timer, Voting & Laser Pointer"
                 >
-                  {vm[0] + vm.slice(1).toLowerCase()}
+                  <Smile className="w-4 h-4 text-[#FA7811]" />
+                  {collabTimer.running ? (
+                    <span className="font-mono font-bold text-[11px]">
+                      {Math.floor(collabTimer.remainingSec / 60)}:{String(collabTimer.remainingSec % 60).padStart(2, '0')}
+                    </span>
+                  ) : votingActive ? (
+                    <span className="text-[11px] font-bold">Voting ON</span>
+                  ) : (
+                    <span className="hidden xl:inline">React</span>
+                  )}
                 </button>
-              ))}
 
+                {showFacilitationPopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute right-0 mt-1.5 w-72 rounded-2xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-3.5 z-50 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold">Live Facilitation &amp; Reactions</span>
+                      <button onClick={() => setShowFacilitationPopover(false)}>
+                        <X className="w-3.5 h-3.5 text-[#6B7280]" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-6 gap-1">
+                      {MIRO_REACTIONS.map((rx) => (
+                        <button
+                          key={rx.label}
+                          onClick={() => {
+                            const ev: EmojiReactionEvent = {
+                              id: uid(),
+                              emoji: rx.emoji,
+                              label: rx.label,
+                              senderName: currentUser.name.split(' ')[0],
+                              xPercent: 25 + Math.random() * 50,
+                              createdAt: Date.now(),
+                            };
+                            setReactions((p) => [...p.slice(-12), ev]);
+                            window.setTimeout(() => {
+                              setReactions((p) => p.filter((x) => x.id !== ev.id));
+                            }, 2600);
+                            collabSessionRef.current?.sendReaction(ev);
+                          }}
+                          className="py-1.5 rounded-lg hover:bg-[#FAFBFC] text-xl flex items-center justify-center border border-transparent hover:border-[#DFE3E8]"
+                          title={rx.label}
+                        >
+                          {rx.emoji}
+                        </button>
+                      ))}
+                    </div>
+                    <hr className="border-[#F2F3F5]" />
+                    <div className="grid grid-cols-2 gap-1.5 text-xs">
+                      <button
+                        onClick={() => {
+                          setToolMode(toolMode === 'LASER' ? 'SELECT' : 'LASER');
+                          setShowFacilitationPopover(false);
+                        }}
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                          toolMode === 'LASER' ? 'bg-rose-50 border-rose-300 text-rose-600' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+                        }`}
+                      >
+                        <Flame className="w-3.5 h-3.5 text-rose-500" /> Laser Pointer
+                      </button>
+                      <button
+                        onClick={() => setVotingActive((v) => !v)}
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                          votingActive ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+                        }`}
+                      >
+                        <Vote className="w-3.5 h-3.5 text-[#FA7811]" /> {votingActive ? 'End Voting' : 'Dot Voting'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          const next: CollabTimerState = collabTimer.running
+                            ? { ...collabTimer, running: false, updatedAt: Date.now() }
+                            : {
+                                running: true,
+                                durationSec: 300,
+                                remainingSec: collabTimer.remainingSec > 0 ? collabTimer.remainingSec : 300,
+                                updatedAt: Date.now(),
+                              };
+                          setCollabTimer(next);
+                          collabSessionRef.current?.sendTimer(next);
+                        }}
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                          collabTimer.running ? 'bg-blue-50 border-[#2888FA] text-[#2888FA]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+                        }`}
+                      >
+                        <Timer className="w-3.5 h-3.5 text-[#2888FA]" /> {collabTimer.running ? 'Pause 5m' : 'Start 5m Timer'}
+                      </button>
+                      <button
+                        onClick={() => {
+                          setShowBoardNotes((v) => !v);
+                          setShowFacilitationPopover(false);
+                        }}
+                        className="px-2.5 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] font-medium flex items-center gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5 text-[#635DFF]" /> Board Notes
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Active Peers & Cursor Toggle */}
               <button
-                onClick={() => setShowShareDialog(true)}
-                className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
+                onClick={() => setShowRemoteCursors((v) => !v)}
+                className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+                  showRemoteCursors ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 opacity-70'
+                }`}
+                title="Toggle Collaborator Cursors"
               >
-                <Share2 className="w-3.5 h-3.5" /> Share
+                <Users className="w-3.5 h-3.5" />
+                <span>{peerCount}</span>
+                <Eye className="w-3 h-3" />
               </button>
+
+              {/* Google Avatar */}
+              {currentUser.picture ? (
+                <img
+                  src={currentUser.picture}
+                  alt={currentUser.name}
+                  className="w-7 h-7 rounded-full object-cover border border-[#DFE3E8] ml-0.5"
+                  title={`${currentUser.name} (${currentUser.email})`}
+                />
+              ) : (
+                <span
+                  style={{ backgroundColor: currentUser.avatarColor }}
+                  className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center ml-0.5"
+                  title={`${currentUser.name} (${currentUser.email})`}
+                >
+                  {userInitials}
+                </span>
+              )}
 
               <button
                 onClick={() => {
@@ -1192,13 +1736,26 @@ export function App() {
                 <Presentation className="w-4 h-4" />
               </button>
 
-              <span
-                style={{ backgroundColor: currentUser.avatarColor }}
-                className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center ml-1"
-                title={`${currentUser.name} (${currentUser.email})`}
+              <button
+                onClick={() => setShowShareDialog(true)}
+                className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
               >
-                {userInitials}
-              </span>
+                <span>Share</span>
+              </button>
+
+              <button
+                onClick={() => {
+                  if (!activeBoard) return;
+                  const shareUrl = `${window.location.origin}/#/document/${activeBoard.id}?share=1`;
+                  void navigator.clipboard?.writeText(shareUrl);
+                  showToast('Shareable board link copied');
+                }}
+                className="p-1.5 rounded-lg border border-[#CED4DB] hover:bg-slate-500/15"
+                title="Copy Share Link"
+              >
+                <Link2 className="w-4 h-4" />
+              </button>
+
               <button
                 onClick={() => {
                   clearSession();
@@ -1259,19 +1816,31 @@ export function App() {
               <option value="BEZIER" className="text-slate-900">Line: Curved</option>
               <option value="ORTHOGONAL" className="text-slate-900">Line: Orthogonal</option>
               <option value="STRAIGHT" className="text-slate-900">Line: Straight</option>
+              <option value="SKETCH" className="text-slate-900">Line: Sketch</option>
             </select>
+
+            <button
+              onClick={() => setGridStyle((g) => (g === 'SQUARE' ? 'DOT' : g === 'DOT' ? 'NONE' : 'SQUARE'))}
+              className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1 text-[11px]"
+              title="Cycle Canvas Grid (Square / Dot / Off)"
+            >
+              <Grid className="w-3.5 h-3.5" /> Grid: {gridStyle[0] + gridStyle.slice(1).toLowerCase()}
+            </button>
 
             <div className="w-px h-5 bg-slate-400/30 mx-1" />
 
-            <button onClick={() => setShowSearch(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1" title="Search (Ctrl+F)">
-              <Search className="w-3.5 h-3.5" /> Find
-            </button>
-            <button onClick={() => setShowTemplates(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
-              <LayoutGrid className="w-3.5 h-3.5" /> Templates
-            </button>
-            <button onClick={() => setShowSnapshots(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
-              <History className="w-3.5 h-3.5" /> History
-            </button>
+            {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
+              <button
+                key={vm}
+                onClick={() => setViewMode(vm)}
+                className={`px-2 py-0.5 rounded font-medium ${
+                  viewMode === vm ? 'bg-[#282C33] text-white font-bold' : 'hover:bg-slate-500/15'
+                }`}
+              >
+                {vm[0] + vm.slice(1).toLowerCase()}
+              </button>
+            ))}
+
             <button
               onClick={() => setShowBacklinks((v) => !v)}
               className={`px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1 ${showBacklinks ? 'text-[#AB4200] font-bold' : ''}`}
@@ -1336,12 +1905,12 @@ export function App() {
       <div className="flex-1 min-h-0 flex relative">
         {/* Left Vertical Tool Rail + Collapsible Shape Library */}
         {viewMode === 'CANVAS' && !presentationActive && (
-          <div className="flex h-full shrink-0 z-30">
-            {/* Slim Vertical Tool Rail */}
-            <div className={`w-12 border-r py-2 flex flex-col items-center gap-1.5 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+          <div className="flex h-full shrink-0 z-40">
+            {/* Exact Lucidchart + Miro Slim Vertical Tool Dock */}
+            <div className={`w-12 border-r py-2 flex flex-col items-center gap-1 relative ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
               <button
                 onClick={() => setShowSearch(true)}
-                className="w-8 h-8 rounded-lg bg-[#282C33] text-white flex items-center justify-center"
+                className="w-9 h-9 rounded-lg bg-[#282C33] text-white flex items-center justify-center shadow-xs"
                 title="Search Shapes & Cards (Ctrl+F)"
               >
                 <Search className="w-4 h-4" />
@@ -1351,26 +1920,122 @@ export function App() {
                   if (aiActive) setShowAiChat((v) => !v);
                   else setShowAiSettings(true);
                 }}
-                className="w-8 h-8 rounded-lg bg-[#2888FA]/15 text-[#2888FA] flex items-center justify-center hover:bg-[#2888FA]/25"
+                className="w-9 h-9 rounded-lg bg-[#2888FA]/12 text-[#2888FA] flex items-center justify-center hover:bg-[#2888FA]/22"
                 title="Atlas AI"
               >
                 <Sparkles className="w-4 h-4" />
               </button>
 
-              <hr className="w-6 border-slate-500/25 my-0.5" />
+              <hr className="w-7 border-slate-500/20 my-0.5" />
 
+              {/* Cursor / Pan / Box Select */}
+              <button
+                onClick={() => setToolMode('SELECT')}
+                title="Select / Pan (V)"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                  toolMode === 'SELECT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                }`}
+              >
+                <MousePointer2 className="w-4 h-4" />
+              </button>
+
+              {/* Miro Sticky Note (24 colors + Bulk Mode) */}
+              <button
+                onClick={() => setShowStickyPopover((v) => !v)}
+                title="Sticky Notes & Bulk Mode (N)"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                  showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
+                }`}
+              >
+                <StickyNote className="w-4 h-4" />
+              </button>
+
+              {/* Shapes Drawer Toggle */}
+              <button
+                onClick={() => setShowShapeDrawer((v) => !v)}
+                title="Shapes Library (S)"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                  showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                }`}
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+
+              {/* Text Tool (T) */}
+              <button
+                onClick={() =>
+                  void addNode({
+                    type: 'TEXT',
+                    title: 'Heading or note text',
+                    colorHex: '#282C33',
+                    fontSize: 20,
+                    fontWeight: 'bold',
+                    width: 240,
+                    height: 60,
+                  })
+                }
+                title="Add Text Box (T)"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
+              >
+                <Type className="w-4 h-4" />
+              </button>
+
+              {/* Connector Style / Quick Connect Tip */}
+              <button
+                onClick={() => {
+                  const order: ConnectorStyle[] = ['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'];
+                  const next = order[(order.indexOf(defaultConnectorStyle) + 1) % order.length];
+                  setDefaultConnectorStyle(next);
+                  showToast(`Connector style: ${next[0] + next.slice(1).toLowerCase()} (drag any card port)`);
+                }}
+                title="Cycle Connector Style & Drag Card Ports to Connect"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
+              >
+                <ArrowLeft className="w-4 h-4 rotate-[135deg]" />
+              </button>
+
+              {/* Frame / Section */}
+              <button
+                onClick={() =>
+                  void addNode({
+                    type: 'FRAME',
+                    title: 'Section Frame',
+                    content: 'Double-click to drill into sub-board',
+                    shapeKind: 'FRAME',
+                    colorHex: '#2888FA',
+                    width: 340,
+                    height: 220,
+                  })
+                }
+                title="Add Frame / Sub-Board Container (F)"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
+              >
+                <FolderPlus className="w-4 h-4" />
+              </button>
+
+              {/* Image / Media Upload */}
+              <button
+                onClick={() => imageInputRef.current?.click()}
+                title="Insert Image / Media"
+                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
+              >
+                <ImagePlus className="w-4 h-4" />
+              </button>
+
+              {/* Pen / Highlighter / Eraser / Laser */}
               {[
-                { mode: 'SELECT' as CanvasToolMode, icon: MousePointer2, label: 'Select' },
-                { mode: 'PAN' as CanvasToolMode, icon: Hand, label: 'Pan (Space+Drag)' },
-                { mode: 'BOX_SELECT' as CanvasToolMode, icon: BoxSelect, label: 'Box Select' },
-                { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen' },
+                { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen (P)' },
                 { mode: 'HIGHLIGHTER' as CanvasToolMode, icon: Highlighter, label: 'Highlighter' },
+                { mode: 'ERASER' as CanvasToolMode, icon: Eraser, label: 'Stroke Eraser' },
+                { mode: 'BOX_SELECT' as CanvasToolMode, icon: BoxSelect, label: 'Marquee Box Select' },
+                { mode: 'PAN' as CanvasToolMode, icon: Hand, label: 'Pan Hand (Space+Drag)' },
+                { mode: 'COMMENT' as CanvasToolMode, icon: MessageSquare, label: 'Pin Comment (C)' },
               ].map((t) => (
                 <button
                   key={t.mode}
                   onClick={() => setToolMode(t.mode)}
                   title={t.label}
-                  className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                     toolMode === t.mode ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                   }`}
                 >
@@ -1378,28 +2043,60 @@ export function App() {
                 </button>
               ))}
 
-              {boardStrokes.length > 0 && (
-                <button
-                  onClick={async () => {
-                    pushUndo();
-                    await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
-                  }}
-                  title="Clear Freehand Ink"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-rose-500 hover:bg-rose-500/15"
-                >
-                  <Eraser className="w-4 h-4" />
-                </button>
-              )}
-
               <button
                 onClick={() => setShowShapeDrawer((v) => !v)}
-                className={`mt-auto w-8 h-8 rounded-lg flex items-center justify-center ${
+                className={`mt-auto w-9 h-9 rounded-lg flex items-center justify-center ${
                   showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                 }`}
-                title="Toggle Shapes Library"
+                title="Toggle Shapes & Media Drawer"
               >
                 <PanelLeft className="w-4 h-4" />
               </button>
+
+              {showStickyPopover && (
+                <MiroStickyPopover
+                  onPickStickyColor={(hex) => {
+                    void addNode({
+                      type: 'NOTE',
+                      title: 'Sticky Note',
+                      content: 'Double-click to edit sticky note',
+                      colorHex: hex,
+                      stickyFillHex: hex,
+                      width: 210,
+                      height: 210,
+                    });
+                  }}
+                  onBulkCreateStickies={(lines, hex) => {
+                    const center = viewportCenterWorld();
+                    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(lines.length))));
+                    const baseTop =
+                      boardNodes.length > 0
+                        ? Math.max(...boardNodes.map((n) => n.y + n.height)) + 40
+                        : center.y - 120;
+                    const baseLeft =
+                      boardNodes.length > 0
+                        ? Math.min(...boardNodes.map((n) => n.x))
+                        : center.x - (cols * 230) / 2;
+                    lines.forEach((line, idx) => {
+                      const col = idx % cols;
+                      const row = Math.floor(idx / cols);
+                      void addNode({
+                        type: 'NOTE',
+                        title: line,
+                        content: line,
+                        colorHex: hex,
+                        stickyFillHex: hex,
+                        x: baseLeft + col * 230,
+                        y: baseTop + row * 230,
+                        width: 210,
+                        height: 210,
+                      });
+                    });
+                    showToast(`Created ${lines.length} sticky notes`);
+                  }}
+                  onClose={() => setShowStickyPopover(false)}
+                />
+              )}
             </div>
 
             {/* Lucidchart Shapes & Content Library Panel */}
@@ -1519,6 +2216,80 @@ export function App() {
               penColor={penColor}
               penWidth={4}
               snapToGrid={true}
+              gridStyle={gridStyle}
+              comments={boardComments}
+              remoteCursors={remoteCursors}
+              showRemoteCursors={showRemoteCursors}
+              reactions={reactions}
+              votingActive={votingActive}
+              onVoteNode={async (id) => {
+                const target = boardNodes.find((n) => n.id === id);
+                if (!target) return;
+                const u = { ...target, votes: (target.votes ?? 0) + 1, updatedAt: Date.now() };
+                const nextNodes = allNodes.map((n) => (n.id === id ? u : n));
+                setAllNodes(nextNodes);
+                await dbStore.saveNode(u);
+                broadcastCurrentBoard(nextNodes.filter((n) => n.boardId === activeBoardId));
+              }}
+              onAddCommentAt={async (worldPos, text) => {
+                const cm: CanvasComment = {
+                  id: uid(),
+                  boardId: activeBoardId,
+                  x: worldPos.x,
+                  y: worldPos.y,
+                  authorName: currentUser.name,
+                  authorPicture: currentUser.picture,
+                  text,
+                  resolved: false,
+                  replies: [],
+                  createdAt: Date.now(),
+                };
+                const next = [...boardComments, cm];
+                setBoardComments(next);
+                await dbStore.setPref(`comments_${activeBoardId}`, next);
+                collabSessionRef.current?.sendComment(cm);
+                setToolMode('SELECT');
+              }}
+              onReplyComment={async (commentId, text) => {
+                const next = boardComments.map((c) =>
+                  c.id === commentId
+                    ? {
+                        ...c,
+                        replies: [
+                          ...c.replies,
+                          { id: uid(), authorName: currentUser.name, text, createdAt: Date.now() },
+                        ],
+                      }
+                    : c,
+                );
+                setBoardComments(next);
+                await dbStore.setPref(`comments_${activeBoardId}`, next);
+                const updated = next.find((c) => c.id === commentId);
+                if (updated) collabSessionRef.current?.sendComment(updated);
+              }}
+              onToggleResolveComment={async (commentId) => {
+                const next = boardComments.map((c) =>
+                  c.id === commentId ? { ...c, resolved: !c.resolved } : c,
+                );
+                setBoardComments(next);
+                await dbStore.setPref(`comments_${activeBoardId}`, next);
+                const updated = next.find((c) => c.id === commentId);
+                if (updated) collabSessionRef.current?.sendComment(updated);
+              }}
+              onDeleteComment={async (commentId) => {
+                const next = boardComments.filter((c) => c.id !== commentId);
+                setBoardComments(next);
+                await dbStore.setPref(`comments_${activeBoardId}`, next);
+              }}
+              onCursorMove={(worldPos, laserTrail) => {
+                collabSessionRef.current?.sendCursor(worldPos.x, worldPos.y, laserTrail);
+              }}
+              onDeleteStroke={async (strokeId) => {
+                pushUndo();
+                const nextStrokes = allStrokes.filter((s) => s.id !== strokeId);
+                setAllStrokes(nextStrokes);
+                await dbStore.deleteStroke(strokeId);
+              }}
               selectedNodeIds={selectedNodeIds}
               selectedConnectorId={selectedConnectorId}
               spotlightNodeId={spotlightNodeId}
@@ -1536,6 +2307,7 @@ export function App() {
               onCommitNodes={async (updatedBoardNodes) => {
                 setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updatedBoardNodes]);
                 await Promise.all(updatedBoardNodes.map((n) => dbStore.saveNode(n)));
+                broadcastCurrentBoard(updatedBoardNodes);
               }}
               onAddConnector={async (fromNodeId, fromPort, toNodeId, toPort) => {
                 if (fromNodeId === toNodeId) return;
@@ -1944,32 +2716,130 @@ export function App() {
               <Plus className="w-3.5 h-3.5" />
             </button>
           </div>
-          <span className="text-[11px] opacity-65 hidden sm:inline">
-            Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
-          </span>
+          <div className="flex items-center gap-2 text-[11px]">
+            <button
+              onClick={() => setViewMode((m) => (m === 'KANBAN' ? 'CANVAS' : 'KANBAN'))}
+              className="px-2 py-0.5 rounded hover:bg-slate-500/15 flex items-center gap-1 opacity-75 hover:opacity-100"
+              title="Toggle Kanban View"
+            >
+              <Columns3 className="w-3.5 h-3.5" /> Kanban
+            </button>
+            <span className="opacity-65 hidden sm:inline">
+              Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
+            </span>
+            <button
+              onClick={() => setShowHelpModal(true)}
+              className="p-1 rounded-full hover:bg-slate-500/15 opacity-75 hover:opacity-100"
+              title="Keyboard Shortcuts & Online Guide"
+            >
+              <HelpCircle className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </footer>
       )}
 
-      {/* Share / Join ID Modal */}
+      {/* Share / Online Link / Google Drive Modal */}
       {showShareDialog && rootDocument && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowShareDialog(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-xl max-w-sm w-full p-6 shadow-2xl">
-            <div className="flex justify-between items-center mb-2">
-              <h3 className="font-bold text-base">Share &ldquo;{rootDocument.title}&rdquo;</h3>
-              <button onClick={() => setShowShareDialog(false)}><X className="w-4 h-4" /></button>
+        <ShareBoardModal
+          board={rootDocument}
+          peerCount={peerCount}
+          cloudSynced={cloudSynced}
+          driveConnected={driveConnected}
+          onToggleShared={async (shared) => {
+            const u = { ...rootDocument, shared, updatedAt: Date.now() };
+            await dbStore.saveBoard(u);
+            setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
+            if (shared) {
+              const ok = await publishBoardToCloud({
+                board: u,
+                nodes: boardNodes,
+                connectors: boardConnectors,
+                strokes: boardStrokes,
+                comments: boardComments,
+                updatedAt: Date.now(),
+              });
+              setCloudSynced(ok);
+              showToast('Board Live sharing enabled');
+            }
+          }}
+          onCopyLink={() => {
+            const shareUrl = `${window.location.origin}/#/document/${rootDocument.id}?share=1`;
+            void navigator.clipboard?.writeText(shareUrl);
+            showToast('Shareable link copied');
+          }}
+          onCopyJoinCode={() => {
+            void navigator.clipboard?.writeText(rootDocument.joinCode || '123-456');
+            showToast('Join ID copied');
+          }}
+          onSaveToDrive={async () => {
+            await syncSingleBoardToDrive(rootDocument);
+          }}
+          onClose={() => setShowShareDialog(false)}
+        />
+      )}
+
+      {/* Board Notes Slide-Out Sheet (Miro Notes) */}
+      {showBoardNotes && activeBoard && (
+        <div className="fixed right-4 top-24 z-40 w-80 rounded-2xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-4 flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-sm flex items-center gap-1.5">
+              <FileText className="w-4 h-4 text-[#635DFF]" /> Board Notes
+            </span>
+            <button onClick={() => setShowBoardNotes(false)}>
+              <X className="w-4 h-4 text-[#6B7280]" />
+            </button>
+          </div>
+          <textarea
+            rows={8}
+            value={boardNotesDraft}
+            onChange={(e) => setBoardNotesDraft(e.target.value)}
+            placeholder="Write meeting agenda, facilitation notes, or action items..."
+            className="w-full rounded-xl border border-[#CED4DB] p-2.5 text-xs outline-none focus:border-[#635DFF] resize-none"
+          />
+          <button
+            onClick={async () => {
+              const u = { ...activeBoard, boardNotes: boardNotesDraft, updatedAt: Date.now() };
+              await dbStore.saveBoard(u);
+              setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
+              showToast('Board notes saved');
+            }}
+            className="py-1.5 rounded-lg bg-[#282C33] text-white text-xs font-semibold"
+          >
+            Save Notes
+          </button>
+        </div>
+      )}
+
+      {/* Cloud & Google Drive Settings Modal */}
+      {showCloudSetup && (
+        <CloudSetupModal
+          driveConnected={driveConnected}
+          onConnectDrive={handleConnectGoogleDrive}
+          onSyncDrive={syncAllFromGoogleDrive}
+          onClose={() => {
+            setDriveConnected(Boolean(getValidDriveAccessToken()));
+            setShowCloudSetup(false);
+          }}
+        />
+      )}
+
+      {/* Keyboard Shortcuts Help Modal */}
+      {showHelpModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowHelpModal(false)}>
+          <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-3 text-xs">
+            <div className="flex justify-between items-center">
+              <h3 className="font-bold text-base">AtlasBoard Controls &amp; Shortcuts</h3>
+              <button onClick={() => setShowHelpModal(false)}><X className="w-4 h-4" /></button>
             </div>
-            <p className="text-xs text-[#4B5563]">Use this Join ID on the login screen to open this document:</p>
-            <div className="mt-3 p-3 rounded-lg bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
-              <span className="font-mono font-bold text-lg">{rootDocument.joinCode || '123-456'}</span>
-              <button
-                onClick={() => {
-                  void navigator.clipboard?.writeText(rootDocument.joinCode || '123-456');
-                  showToast('Join ID copied');
-                }}
-                className="px-3 py-1 rounded bg-[#282C33] text-white text-xs font-semibold"
-              >
-                Copy
-              </button>
+            <div className="grid grid-cols-2 gap-2 text-[#4B5563]">
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Wheel / Pinch</kbd> Zoom 5%–500%</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Space + Drag</kbd> Pan Canvas</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + Z / Y</kbd> Undo / Redo</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + F</kbd> Global Search</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + V</kbd> Paste Image</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Delete</kbd> Delete Selection</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Double Click</kbd> Edit Text / Sub-Board</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Edge Port</kbd> Drag to Connect Cards</div>
             </div>
           </div>
         </div>

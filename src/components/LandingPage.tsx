@@ -53,8 +53,8 @@ const USE_CASES = [
     id: 'systems',
     title: 'Systems and architecture',
     desc: 'Design cloud topologies, microservices, and data pipelines with confidence.',
-    bullets: ['Database, container & shape libraries', 'Version Snapshots time-travel restore', 'Portable .atlas, PNG, PDF & Markdown exports'],
-    tools: ['.atlas Export', 'Snapshots', 'Offline PWA'],
+    bullets: ['Database, container & shape libraries', 'Version Snapshots time-travel restore', 'Google Drive folder sync + PNG, PDF & Markdown exports'],
+    tools: ['.atlas Export', 'Snapshots', 'Google Drive'],
   },
 ];
 
@@ -482,7 +482,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <Users className="w-10 h-10 text-[#635DFF]" />
               <div className="text-xs font-semibold text-[#282C33]">All Features Unlocked Free</div>
               <div className="text-[11px] text-[#6B7280] text-center">
-                Full shape library, folders, multi-page tabs, AI tools, and offline IndexedDB persistence.
+                Real-time multiplayer cursors, Google Drive AtlasBoard/ folder sync, multi-page tabs, and AI tools.
               </div>
             </div>
           </div>
@@ -507,7 +507,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div>
             <AtlasWordmark dark />
             <p className="mt-2 text-[11px]">
-              Free, offline-first visual collaboration & intelligent diagramming workspace.
+              Free, real-time online whiteboard & intelligent diagramming workspace powered by Google Drive.
             </p>
           </div>
           <div className="flex flex-wrap gap-6">

@@ -51,6 +51,7 @@ export async function registerUser(params: {
   name: string;
   password?: string;
   provider: AuthProviderKind;
+  picture?: string;
   rememberMe: boolean;
 }): Promise<UserAccount> {
   const cleanEmail = params.email.trim().toLowerCase();
@@ -67,6 +68,7 @@ export async function registerUser(params: {
     email: cleanEmail,
     name: params.name.trim() || cleanEmail.split('@')[0] || 'Workspace User',
     provider: params.provider,
+    picture: params.picture,
     passwordHash,
     passwordSalt: params.password ? salt : undefined,
     workspaceName: 'Personal Workspace',
@@ -108,6 +110,7 @@ export async function loginOrRegisterWithProvider(params: {
   provider: AuthProviderKind;
   email?: string;
   name?: string;
+  picture?: string;
   rememberMe: boolean;
 }): Promise<UserAccount> {
   const defaultEmail =
@@ -115,7 +118,12 @@ export async function loginOrRegisterWithProvider(params: {
 
   const existing = await findUserByEmail(defaultEmail);
   if (existing) {
-    const updated = { ...existing, lastLoginAt: Date.now() };
+    const updated: UserAccount = {
+      ...existing,
+      name: params.name?.trim() || existing.name,
+      picture: params.picture || existing.picture,
+      lastLoginAt: Date.now(),
+    };
     await dbStore.saveUser(updated);
     persistSession(updated.id, params.rememberMe);
     return updated;
@@ -133,6 +141,7 @@ export async function loginOrRegisterWithProvider(params: {
     email: defaultEmail,
     name: inferredName,
     provider: params.provider,
+    picture: params.picture,
     rememberMe: params.rememberMe,
   });
 }
