@@ -21,7 +21,7 @@ export type AiMode = 'DISABLED' | 'ON_DEVICE' | 'LOCAL_SERVER' | 'BYO_API';
 export type LocalServerPreset = 'OLLAMA' | 'LM_STUDIO' | 'CUSTOM_LAN';
 export type CloudApiPreset = 'OPENAI' | 'GEMINI' | 'ANTHROPIC' | 'OPENROUTER' | 'GROQ' | 'CUSTOM';
 
-export type AuthProviderKind = 'email' | 'google' | 'microsoft' | 'claude' | 'slack' | 'sso';
+export type AuthProviderKind = 'email' | 'google';
 
 export interface UserAccount {
   id: string;
@@ -31,7 +31,7 @@ export interface UserAccount {
   passwordHash?: string;
   passwordSalt?: string;
   workspaceName: string;
-  plan: 'Free' | 'Individual' | 'Team' | 'Enterprise';
+  plan: 'Free';
   avatarColor: string;
   createdAt: number;
   lastLoginAt: number;
@@ -196,9 +196,9 @@ export interface AiChatMessage {
 }
 
 export const CARD_PALETTE = [
-  { name: 'Lucid Orange', hex: '#FA7811' },
-  { name: 'Lucid Indigo', hex: '#635DFF' },
-  { name: 'Lucid Blue', hex: '#2888FA' },
+  { name: 'Amber Orange', hex: '#FA7811' },
+  { name: 'Electric Indigo', hex: '#635DFF' },
+  { name: 'Sky Blue', hex: '#2888FA' },
   { name: 'Emerald', hex: '#10B981' },
   { name: 'Coral', hex: '#FB7185' },
   { name: 'Amber', hex: '#F59E0B' },

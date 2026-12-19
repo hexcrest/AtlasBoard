@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 import { Board, BoardConnector, CanvasNode, Folder, UserAccount } from '../types';
 import { STARTER_TEMPLATES, StarterTemplate } from '../utils/templates';
-import { LucidProductMark, LucidWordmark } from './LucidBrand';
+import { AtlasIconMark, AtlasWordmark } from './AtlasBrand';
 
 export type HomeFolderView = 'recent' | 'my-documents' | 'starred' | 'shared' | 'templates' | 'trash' | string;
 
@@ -163,12 +163,12 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
         }}
       />
 
-      {/* Left Lucid Sidebar */}
+      {/* Left AtlasBoard Sidebar */}
       <aside className="w-60 shrink-0 bg-white border-r border-[#DFE3E8] flex flex-col justify-between">
         <div className="flex flex-col">
           {/* Brand + Workspace Switcher */}
           <div className="p-4 border-b border-[#F2F3F5] flex flex-col gap-3">
-            <LucidWordmark />
+            <AtlasWordmark />
 
             <div className="relative">
               <button
@@ -219,7 +219,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     }}
                     className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] flex items-center gap-2.5 font-medium"
                   >
-                    <LucidProductMark size={16} /> Blank Lucidchart diagram
+                    <AtlasIconMark size={16} /> Blank AtlasBoard diagram
                   </button>
                   <button
                     onClick={() => {
@@ -228,7 +228,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     }}
                     className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] flex items-center gap-2.5 font-medium"
                   >
-                    <Sparkles className="w-4 h-4 text-[#2888FA]" /> Start with Lucid AI
+                    <Sparkles className="w-4 h-4 text-[#2888FA]" /> Start with Atlas AI
                   </button>
                   <button
                     onClick={() => {
@@ -327,10 +327,10 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
           </div>
         </div>
 
-        {/* Account Plan Footer */}
+        {/* Workspace Footer */}
         <div className="p-3 border-t border-[#DFE3E8] text-xs bg-[#FAFBFC]">
           <div className="flex items-center justify-between font-semibold text-[#282C33]">
-            <span>{user.plan} Plan</span>
+            <span>All Features Free</span>
             <span className="text-[11px] text-emerald-600 font-bold">Offline Ready</span>
           </div>
           <p className="text-[11px] text-[#6B7280] mt-0.5">{topDocuments.filter((b) => !b.trashed).length} active documents</p>
@@ -346,7 +346,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
             <input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search in Lucidchart documents..."
+              placeholder="Search in AtlasBoard documents..."
               className="w-full rounded-lg border border-[#DFE3E8] bg-[#FAFBFC] focus:bg-white focus:border-[#282C33] pl-9 pr-4 py-1.5 text-sm outline-none transition-colors"
             />
           </div>
@@ -529,7 +529,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                         <div className="p-3 flex items-center justify-between gap-2">
                           <div className="min-w-0 flex-1" onClick={() => !doc.trashed && onOpenBoard(doc.id)}>
                             <div className="flex items-center gap-1.5">
-                              <LucidProductMark size={14} />
+                              <AtlasIconMark size={14} />
                               <span className="font-bold text-xs text-[#282C33] truncate cursor-pointer">
                                 {doc.title}
                               </span>
@@ -647,7 +647,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                           className="border-b border-[#F2F3F5] hover:bg-[#FAFBFC] cursor-pointer"
                         >
                           <td className="px-4 py-3 font-semibold flex items-center gap-2">
-                            <LucidProductMark size={15} />
+                            <AtlasIconMark size={15} />
                             <span>{doc.title}</span>
                           </td>
                           <td className="px-4 py-3 font-mono text-[#6B7280]">{doc.joinCode || '-'}</td>
@@ -680,7 +680,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
           <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl">
             <h3 className="font-bold text-base text-[#282C33]">Share &ldquo;{shareModalBoard.title}&rdquo;</h3>
             <p className="text-xs text-[#4B5563] mt-1">
-              Anyone with this Join ID can open this diagram from the Lucid login screen.
+              Anyone with this Join ID can open this diagram from the AtlasBoard login screen.
             </p>
             <div className="mt-4 p-3 rounded-lg bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
               <span className="font-mono font-bold text-lg tracking-wider text-[#282C33]">

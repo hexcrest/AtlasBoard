@@ -84,7 +84,7 @@ import { LandingPage } from './components/LandingPage';
 import { AuthScreen } from './components/AuthScreen';
 import { DocumentsHome, HomeFolderView } from './components/DocumentsHome';
 import { InfiniteCanvas } from './components/InfiniteCanvas';
-import { LucidProductMark } from './components/LucidBrand';
+import { AtlasIconMark } from './components/AtlasBrand';
 import {
   BacklinksPanel,
   ConnectorEditorModal,
@@ -900,18 +900,18 @@ export function App() {
   if (!ready) {
     return (
       <div className="w-full h-full bg-[#FAFBFC] text-[#282C33] flex items-center justify-center text-sm font-semibold">
-        Loading Lucidchart Workspace...
+        Loading AtlasBoard Workspace...
       </div>
     );
   }
 
-  // Route 1: Landing Page (lucid.co/lucidchart)
+  // Route 1: Landing Page
   if (route.view === 'landing') {
     return (
       <LandingPage
         onGoLogin={() => navigate({ view: 'login' })}
-        onQuickProviderLogin={async (provider: AuthProviderKind) => {
-          const user = await loginOrRegisterWithProvider({ provider, rememberMe: true });
+        onQuickGoogleLogin={async () => {
+          const user = await loginOrRegisterWithProvider({ provider: 'google', email: 'demo@gmail.com', name: 'Demo User', rememberMe: true });
           await handleAuthenticated(user);
         }}
         onOpenTemplateAfterAuth={(templateId) => {
@@ -927,7 +927,7 @@ export function App() {
     );
   }
 
-  // Route 2: Login / Sign-up (lucid.app/users/login)
+  // Route 2: Google Login (#/login)
   if (route.view === 'login' || !currentUser) {
     return (
       <AuthScreen
@@ -935,7 +935,7 @@ export function App() {
         onJoinCodeSubmit={async (code) => {
           const target = allBoards.find((b) => b.joinCode === code && !b.trashed);
           if (!target) return false;
-          const guest = await loginOrRegisterWithProvider({ provider: 'sso', rememberMe: true });
+          const guest = await loginOrRegisterWithProvider({ provider: 'google', email: 'guest@gmail.com', name: 'Guest Viewer', rememberMe: true });
           setCurrentUser(guest);
           await reloadWorkspaceData();
           await openDocument(target.id);
@@ -1115,7 +1115,7 @@ export function App() {
                 title="Back to Documents Home"
               >
                 <ArrowLeft className="w-4 h-4" />
-                <LucidProductMark size={20} />
+                <AtlasIconMark size={20} />
               </button>
 
               {editingDocTitle && activeBoard ? (
@@ -1300,7 +1300,7 @@ export function App() {
                   onClick={() => setShowAiChat((v) => !v)}
                   className="px-2.5 py-1 rounded bg-[#2888FA]/15 text-[#1071E5] font-bold flex items-center gap-1"
                 >
-                  <Sparkles className="w-3.5 h-3.5" /> Lucid AI
+                  <Sparkles className="w-3.5 h-3.5" /> Atlas AI
                 </button>
               )}
               <button
@@ -1352,7 +1352,7 @@ export function App() {
                   else setShowAiSettings(true);
                 }}
                 className="w-8 h-8 rounded-lg bg-[#2888FA]/15 text-[#2888FA] flex items-center justify-center hover:bg-[#2888FA]/25"
-                title="Lucid AI"
+                title="Atlas AI"
               >
                 <Sparkles className="w-4 h-4" />
               </button>
@@ -1836,7 +1836,7 @@ export function App() {
 
           {(toast || aiBusy) && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full border border-[#FA7811] bg-[#282C33] text-white px-4 py-1.5 text-xs font-medium shadow-xl">
-              {aiBusy ? 'Lucid AI thinking...' : toast}
+              {aiBusy ? 'Atlas AI thinking...' : toast}
             </div>
           )}
         </div>
@@ -1878,7 +1878,7 @@ export function App() {
                 let acc = '';
                 const reply = await streamAiCompletion(
                   aiSettings,
-                  'You are Lucid AI inside AtlasBoard. Answer concisely grounded in the active diagram cards.',
+                  'You are Atlas AI inside AtlasBoard. Answer concisely grounded in the active diagram cards.',
                   `Context:\n${ctx}\n\nQuestion: ${q}`,
                   (d) => {
                     acc += d;

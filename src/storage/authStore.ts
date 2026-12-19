@@ -111,16 +111,7 @@ export async function loginOrRegisterWithProvider(params: {
   rememberMe: boolean;
 }): Promise<UserAccount> {
   const defaultEmail =
-    params.email?.trim().toLowerCase() ||
-    (params.provider === 'google'
-      ? 'alex.morgan@gmail.com'
-      : params.provider === 'microsoft'
-        ? 'alex.morgan@outlook.com'
-        : params.provider === 'claude'
-          ? 'alex.morgan@anthropic.com'
-          : params.provider === 'slack'
-            ? 'alex.morgan@workspace.slack.com'
-            : 'alex.morgan@company-sso.com');
+    params.email?.trim().toLowerCase() || 'user@gmail.com';
 
   const existing = await findUserByEmail(defaultEmail);
   if (existing) {
@@ -130,13 +121,17 @@ export async function loginOrRegisterWithProvider(params: {
     return updated;
   }
 
+  const inferredName =
+    params.name?.trim() ||
+    defaultEmail
+      .split('@')[0]
+      .replace(/[._-]+/g, ' ')
+      .replace(/\b\w/g, (c) => c.toUpperCase()) ||
+    'AtlasBoard User';
+
   return registerUser({
     email: defaultEmail,
-    name:
-      params.name ||
-      (params.provider === 'email'
-        ? defaultEmail.split('@')[0]
-        : `Alex Morgan (${params.provider[0].toUpperCase() + params.provider.slice(1)})`),
+    name: inferredName,
     provider: params.provider,
     rememberMe: params.rememberMe,
   });

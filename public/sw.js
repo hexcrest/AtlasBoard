@@ -1,4 +1,4 @@
-const CACHE_NAME = 'atlasboard-offline-v3';
+const CACHE_NAME = 'atlasboard-offline-v4';
 const PRECACHE_ASSETS = ['/atlasboard.png', '/favicon.ico', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
