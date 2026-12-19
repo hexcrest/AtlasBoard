@@ -1,0 +1,17 @@
+{
+  "name": "AtlasBoard",
+  "short_name": "AtlasBoard",
+  "description": "Offline-first infinite zoom whiteboard and visual thinking workspace",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1E1F22",
+  "theme_color": "#111318",
+  "icons": [
+    {
+      "src": "/atlasboard.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
