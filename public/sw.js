@@ -1,9 +1,9 @@
-const CACHE_NAME = 'atlasboard-offline-v1';
-const APP_SHELL = ['/', '/index.html', '/atlasboard.png', '/favicon.ico', '/manifest.webmanifest'];
+const CACHE_NAME = 'atlasboard-offline-v3';
+const PRECACHE_ASSETS = ['/atlasboard.png', '/favicon.ico', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL)).then(() => self.skipWaiting())
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_ASSETS)).then(() => self.skipWaiting())
   );
 });
 
@@ -17,10 +17,32 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  // Only cache same-origin GET requests; never intercept user-initiated external AI or model requests
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
     return;
   }
+
+  // Always use Network-First for HTML / navigation requests so new deployments appear immediately
+  const isNavigation =
+    event.request.mode === 'navigate' ||
+    url.pathname === '/' ||
+    url.pathname.endsWith('.html');
+
+  if (isNavigation) {
+    event.respondWith(
+      fetch(event.request)
+        .then((resp) => {
+          if (resp.ok) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(event.request).then((c) => c || caches.match('/index.html')))
+    );
+    return;
+  }
+
+  // Hashed static assets (/assets/*) and icons: Cache-First with network fallback
   event.respondWith(
     caches.match(event.request).then((cached) => {
       if (cached) return cached;
@@ -30,7 +52,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }
         return resp;
-      }).catch(() => caches.match('/index.html'));
+      });
     })
   );
 });

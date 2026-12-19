@@ -322,7 +322,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             />
             {joinError && <p className="text-xs text-rose-600 mt-2">{joinError}</p>}
             <div className="mt-4 flex justify-end gap-2">
-              <button onClick={() => setShowJoinModal(false)} className="px-3.5 py-1.5 rounded border border-[#CED4DB] text-xs font-semibold">
+              <button
+                onClick={() => setShowJoinModal(false)}
+                className="px-3.5 py-1.5 rounded border border-[#CED4DB] bg-white text-[#282C33] hover:bg-[#FAFBFC] text-xs font-semibold"
+              >
                 Cancel
               </button>
               <button

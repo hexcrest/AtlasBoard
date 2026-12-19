@@ -70,6 +70,8 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [audioProgress, setAudioProgress] = useState(0);
+  const [inlineEditing, setInlineEditing] = useState(false);
+  const [inlineTitle, setInlineTitle] = useState(node.title);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const longPressTimer = useRef<number | null>(null);
 
@@ -161,10 +163,10 @@ export const NodeCard: React.FC<NodeCardProps> = ({
       }}
       className="absolute top-0 left-0 select-none group"
       onPointerDown={(e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || inlineEditing) return;
         e.stopPropagation();
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
-        onDragStartNode(node.id, e);
+        if (!node.locked) onDragStartNode(node.id, e);
         longPressTimer.current = window.setTimeout(() => {
           onSpotlightToggle(node.id);
         }, 650);
@@ -185,7 +187,10 @@ export const NodeCard: React.FC<NodeCardProps> = ({
         e.stopPropagation();
         if (node.type === 'FRAME') onOpenSubBoard(node);
         else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
-        else onOpenEditor(node.id);
+        else if (node.type === 'SHAPE') {
+          setInlineTitle(node.title);
+          setInlineEditing(true);
+        } else onOpenEditor(node.id);
       }}
     >
       {/* Main Card Surface */}
@@ -529,8 +534,34 @@ export const NodeCard: React.FC<NodeCardProps> = ({
             )}
 
             {node.type === 'SHAPE' && (
-              <div className="w-full h-full flex items-center justify-center text-center font-semibold relative z-10 px-2">
-                {node.title}
+              <div
+                style={{
+                  fontSize: `${(node.fontSize ?? 13) * uiScale}px`,
+                  fontWeight: node.fontWeight ?? 'bold',
+                  color: node.textColorHex || undefined,
+                }}
+                className="w-full h-full flex items-center justify-center text-center relative z-10 px-2"
+              >
+                {inlineEditing ? (
+                  <input
+                    autoFocus
+                    value={inlineTitle}
+                    onChange={(e) => setInlineTitle(e.target.value)}
+                    onBlur={() => {
+                      setInlineEditing(false);
+                      if (inlineTitle !== node.title) {
+                        onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      if (e.key === 'Escape') setInlineEditing(false);
+                    }}
+                    className="w-full text-center bg-white/90 text-slate-900 rounded px-1.5 py-0.5 outline-none border border-[#2888FA]"
+                  />
+                ) : (
+                  node.title
+                )}
               </div>
             )}
 

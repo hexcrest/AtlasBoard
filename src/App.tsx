@@ -47,6 +47,7 @@ import {
   Folder,
   FreehandStroke,
   NodeLink,
+  PortSide,
   ShapeKind,
   SnapshotPayload,
   StrokePoint,
@@ -111,7 +112,7 @@ function parseHashRoute(isLoggedIn: boolean): AppRoute {
     const id = hash.slice('#/document/'.length).split('?')[0];
     if (id) return isLoggedIn ? { view: 'document', documentId: id } : { view: 'login' };
   }
-  if (hash.startsWith('#/home')) {
+  if (hash.startsWith('#/home') || hash.startsWith('#/documents') || window.location.pathname === '/documents') {
     const qIdx = hash.indexOf('folder_id=');
     const folderId = qIdx >= 0 ? hash.slice(qIdx + 'folder_id='.length).split('&')[0] : 'recent';
     return isLoggedIn ? { view: 'home', folderId } : { view: 'login' };
@@ -291,7 +292,10 @@ export function App() {
   }, [currentUser, allBoards]);
 
   const activeBoard = useMemo(() => allBoards.find((b) => b.id === activeBoardId) ?? null, [allBoards, activeBoardId]);
-  const boardNodes = useMemo(() => allNodes.filter((n) => n.boardId === activeBoardId), [allNodes, activeBoardId]);
+  const boardNodes = useMemo(
+    () => allNodes.filter((n) => n.boardId === activeBoardId).sort((a, b) => a.zIndex - b.zIndex),
+    [allNodes, activeBoardId]
+  );
   const boardConnectors = useMemo(() => allConnectors.filter((c) => c.boardId === activeBoardId), [allConnectors, activeBoardId]);
   const boardStrokes = useMemo(() => allStrokes.filter((s) => s.boardId === activeBoardId), [allStrokes, activeBoardId]);
   const boardSnapshots = useMemo(
@@ -556,13 +560,26 @@ export function App() {
       const now = Date.now();
       const w = partial.width ?? 220;
       const h = partial.height ?? 130;
+      let targetX = Math.round((partial.x ?? c.x - w / 2) / 20) * 20;
+      let targetY = Math.round((partial.y ?? c.y - h / 2) / 20) * 20;
+      if (partial.x === undefined && partial.y === undefined) {
+        let guard = 0;
+        while (
+          guard < 12 &&
+          boardNodes.some((n) => Math.abs(n.x - targetX) < 28 && Math.abs(n.y - targetY) < 28)
+        ) {
+          targetX += 40;
+          targetY += 40;
+          guard++;
+        }
+      }
       const node: CanvasNode = {
         id: uid(),
         boardId: activeBoardId,
         title: 'New Node',
         content: '',
-        x: Math.round((partial.x ?? c.x - w / 2) / 20) * 20,
-        y: Math.round((partial.y ?? c.y - h / 2) / 20) * 20,
+        x: targetX,
+        y: targetY,
         width: w,
         height: h,
         colorHex: '#FA7811',
@@ -1387,13 +1404,20 @@ export function App() {
 
             {/* Lucidchart Shapes & Content Library Panel */}
             {showShapeDrawer && (
-              <div className={`w-56 border-r p-3 overflow-y-auto flex flex-col gap-4 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+              <div className={`w-64 border-r p-3 overflow-y-auto flex flex-col gap-4 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">Flowchart Shapes</div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {SHAPE_LIBRARY.map((s) => (
                       <button
                         key={s.kind}
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/atlasboard-shape',
+                            JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
+                          );
+                        }}
                         onClick={() =>
                           void addNode({
                             type: 'SHAPE',
@@ -1404,13 +1428,13 @@ export function App() {
                             height: s.kind === 'DIAMOND' ? 115 : 85,
                           })
                         }
-                        className={`p-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 ${
+                        className={`px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing ${
                           darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
                         }`}
-                        title={`Add ${s.label}`}
+                        title={`Drag or click to add ${s.label}`}
                       >
                         <span className="text-base leading-none">{s.glyph}</span>
-                        <span className="text-[10px] truncate w-full">{s.label}</span>
+                        <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
                       </button>
                     ))}
                   </div>
@@ -1715,6 +1739,73 @@ export function App() {
               }}
               onExitPresentation={() => setPresentationActive(false)}
               onDropFiles={(files, worldPos) => void handleFilesAdded(files, worldPos)}
+              onDropShape={(shape, worldPos) => {
+                const sk = (shape.shapeKind as ShapeKind) || 'RECTANGLE';
+                const w = sk === 'DIAMOND' ? 160 : 175;
+                const h = sk === 'DIAMOND' ? 115 : 85;
+                void addNode({
+                  type: 'SHAPE',
+                  title: shape.title || 'Process',
+                  shapeKind: sk,
+                  colorHex: '#2888FA',
+                  x: worldPos.x - w / 2,
+                  y: worldPos.y - h / 2,
+                  width: w,
+                  height: h,
+                });
+              }}
+              onQuickCreateConnected={async (fromId, fromPort, worldPos) => {
+                const w = 175;
+                const h = 85;
+                const created = await addNode({
+                  type: 'SHAPE',
+                  title: 'Next Step',
+                  shapeKind: 'ROUNDED_RECT',
+                  colorHex: '#2888FA',
+                  x: worldPos.x - w / 2,
+                  y: worldPos.y - h / 2,
+                  width: w,
+                  height: h,
+                });
+                const opposite: Record<PortSide, PortSide> = { TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
+                const conn: BoardConnector = {
+                  id: uid(),
+                  boardId: activeBoardId,
+                  fromNodeId: fromId,
+                  toNodeId: created.id,
+                  fromPort,
+                  toPort: opposite[fromPort],
+                  label: '',
+                  style: defaultConnectorStyle,
+                  colorHex: '#64748B',
+                  hasArrowHead: true,
+                };
+                setAllConnectors((prev) => [...prev, conn]);
+                await dbStore.saveConnector(conn);
+              }}
+              onBringToFront={async (ids) => {
+                if (ids.size === 0) return;
+                pushUndo();
+                const maxZ = boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0);
+                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, zIndex: maxZ + 1 } : n));
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
+              }}
+              onSendToBack={async (ids) => {
+                if (ids.size === 0) return;
+                pushUndo();
+                const minZ = boardNodes.reduce((m, n) => Math.min(m, n.zIndex), 1);
+                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, zIndex: minZ - 1 } : n));
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
+              }}
+              onToggleLock={async (ids) => {
+                if (ids.size === 0) return;
+                pushUndo();
+                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, locked: !n.locked } : n));
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
+              }}
             />
           )}
 

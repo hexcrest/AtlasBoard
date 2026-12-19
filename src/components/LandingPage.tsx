@@ -127,22 +127,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               </button>
             </nav>
           </div>
-          <div className="flex items-center gap-3 text-[14px]">
+          <div className="flex items-center gap-3 text-[14px] shrink-0">
             <button
               onClick={() => onGoLogin()}
-              className="px-3 py-1.5 font-medium text-[#282C33] hover:text-[#AB4200]"
+              className="px-3 py-1.5 font-medium text-[#282C33] hover:text-[#AB4200] whitespace-nowrap shrink-0"
             >
               Log in
             </button>
             <button
               onClick={() => setShowDemoModal(true)}
-              className="hidden sm:inline-flex px-3.5 py-1.5 rounded border border-[#CED4DB] font-medium text-[#282C33] hover:bg-[#FAFBFC]"
+              className="hidden sm:inline-flex px-3.5 py-1.5 rounded border border-[#CED4DB] font-medium text-[#282C33] hover:bg-[#FAFBFC] whitespace-nowrap shrink-0"
             >
               Contact sales
             </button>
             <button
               onClick={() => onGoLogin()}
-              className="px-4 py-1.5 rounded bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] transition-colors"
+              className="px-4 py-1.5 rounded bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] transition-colors whitespace-nowrap shrink-0"
             >
               Sign up free
             </button>
@@ -189,12 +189,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </p>
 
           <div className="flex flex-col gap-3 max-w-md pt-1">
-            <button
-              onClick={() => onGoLogin()}
-              className="w-full py-3 rounded bg-[#282C33] text-white font-semibold text-[15px] hover:bg-[#1b1e24] transition-colors shadow-sm"
-            >
-              Sign up free
-            </button>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => onGoLogin()}
+                className="py-3 rounded bg-[#282C33] text-white font-semibold text-[15px] hover:bg-[#1b1e24] transition-colors shadow-sm"
+              >
+                Sign up free
+              </button>
+              <button
+                onClick={() => onGoLogin()}
+                className="py-3 rounded border-2 border-[#282C33] bg-white text-[#282C33] font-semibold text-[15px] hover:bg-[#FAFBFC] transition-colors"
+              >
+                Log in
+              </button>
+            </div>
 
             <div className="grid grid-cols-2 gap-3">
               <button
@@ -470,7 +478,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </ul>
                   <div className="mt-auto pt-3 border-t border-[#F2F3F5] flex items-center justify-between">
                     <span className="text-[11px] text-[#6B7280]">{u.tools.join(' • ')}</span>
-                    <button onClick={() => onGoLogin()} className="text-xs font-bold text-[#AB4200] hover:underline flex items-center gap-1">
+                    <button onClick={() => onGoLogin()} className="text-xs font-bold text-[#AB4200] hover:underline flex items-center gap-1 whitespace-nowrap shrink-0">
                       Learn more <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                   </div>

@@ -75,6 +75,11 @@ interface InfiniteCanvasProps {
   onStepPresentation: (delta: number) => void;
   onExitPresentation: () => void;
   onDropFiles: (files: FileList, worldPos: { x: number; y: number }) => void;
+  onDropShape?: (shapeData: { type: string; shapeKind?: string; title?: string }, worldPos: { x: number; y: number }) => void;
+  onQuickCreateConnected?: (fromId: string, fromPort: PortSide, worldPos: { x: number; y: number }) => void;
+  onBringToFront?: (ids: Set<string>) => void;
+  onSendToBack?: (ids: Set<string>) => void;
+  onToggleLock?: (ids: Set<string>) => void;
 }
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
@@ -124,9 +129,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onStepPresentation,
   onExitPresentation,
   onDropFiles,
+  onDropShape,
+  onQuickCreateConnected,
+  onBringToFront,
+  onSendToBack,
+  onToggleLock,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [showMinimap, setShowMinimap] = useState(true);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string } | null>(null);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
@@ -392,6 +403,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           return Math.hypot(pp.x - drop.x, pp.y - drop.y) < Math.hypot(bp.x - drop.x, bp.y - drop.y) ? p : best;
         }, 'LEFT' as PortSide);
         onAddConnector(pendingConn.fromId, pendingConn.fromPort, target.id, bestTo);
+      } else {
+        const distFromStart = Math.hypot(drop.x - pendingConn.startWorld.x, drop.y - pendingConn.startWorld.y);
+        if (distFromStart > 45 && onQuickCreateConnected) {
+          onQuickCreateConnected(pendingConn.fromId, pendingConn.fromPort, drop);
+        }
       }
       setPendingConn(null);
     }
@@ -413,12 +429,37 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     <div
       ref={containerRef}
       onWheel={handleWheel}
-      onPointerDown={handleBackgroundPointerDown}
+      onPointerDown={(e) => {
+        setContextMenu(null);
+        handleBackgroundPointerDown(e);
+      }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        const rect = containerRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const world = screenToWorld(e.clientX, e.clientY);
+        const hit = [...nodes].reverse().find(
+          (n) => world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height
+        );
+        if (hit && !selectedNodeIds.has(hit.id)) {
+          onSelectNodes(new Set([hit.id]));
+        }
+        setContextMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top, nodeId: hit?.id });
+      }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
+        const shapeJson = e.dataTransfer.getData('application/atlasboard-shape');
+        if (shapeJson && onDropShape) {
+          try {
+            onDropShape(JSON.parse(shapeJson), screenToWorld(e.clientX, e.clientY));
+            return;
+          } catch {
+            // ignore
+          }
+        }
         if (e.dataTransfer.files?.length) {
           onDropFiles(e.dataTransfer.files, screenToWorld(e.clientX, e.clientY));
         }
@@ -686,11 +727,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         );
       })}
 
-      {/* Floating Transform Selection + Quick Actions Bar */}
+      {/* Floating Transform Selection + Quick Actions Bar (Top-Center to avoid Minimap/Zoom overlap) */}
       {!presentationActive && selectedNodeIds.size > 0 && (
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute bottom-5 left-1/2 -translate-x-1/2 z-30 rounded-2xl border px-3 py-2 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1.5 ${
+          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-2xl border px-3 py-2 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1.5 max-w-[94vw] ${
             darkTheme
               ? 'bg-[#18191D]/92 border-[#3F424B] text-slate-100'
               : 'bg-white/95 border-slate-200 text-slate-900'
@@ -760,6 +801,81 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               <Trash2 className="w-3.5 h-3.5" /> Delete
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Right-click Context Menu */}
+      {contextMenu && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className={`absolute z-50 w-48 rounded-xl border py-1.5 shadow-2xl text-xs ${
+            darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-[#DFE3E8] text-[#282C33]'
+          }`}
+        >
+          {contextMenu.nodeId || selectedNodeIds.size > 0 ? (
+            <>
+              <button
+                onClick={() => {
+                  const id = contextMenu.nodeId || Array.from(selectedNodeIds)[0];
+                  setContextMenu(null);
+                  if (id) onOpenEditor(id);
+                }}
+                className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
+              >
+                Edit Properties
+              </button>
+              <button
+                onClick={() => { setContextMenu(null); onDuplicateSelected(); }}
+                className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
+              >
+                Duplicate
+              </button>
+              {onBringToFront && (
+                <button
+                  onClick={() => { setContextMenu(null); onBringToFront(selectedNodeIds); }}
+                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
+                >
+                  Bring to Front
+                </button>
+              )}
+              {onSendToBack && (
+                <button
+                  onClick={() => { setContextMenu(null); onSendToBack(selectedNodeIds); }}
+                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
+                >
+                  Send to Back
+                </button>
+              )}
+              {onToggleLock && (
+                <button
+                  onClick={() => { setContextMenu(null); onToggleLock(selectedNodeIds); }}
+                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
+                >
+                  Toggle Lock
+                </button>
+              )}
+              <hr className="my-1 border-slate-500/20" />
+              <button
+                onClick={() => { setContextMenu(null); onDeleteSelected(); }}
+                className="w-full px-3 py-1.5 hover:bg-rose-500/15 text-rose-500 text-left"
+              >
+                Delete
+              </button>
+            </>
+          ) : (
+            <>
+              <button onClick={() => { setContextMenu(null); onFitToScreen(); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
+                Fit to Screen
+              </button>
+              <button onClick={() => { setContextMenu(null); onResetZoom(); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
+                Reset Zoom (100%)
+              </button>
+              <button onClick={() => { setContextMenu(null); onSelectNodes(new Set(nodes.map((n) => n.id))); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
+                Select All (Ctrl+A)
+              </button>
+            </>
+          )}
         </div>
       )}
 
