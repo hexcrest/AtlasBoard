@@ -19,7 +19,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!privacy\\.html|terms\\.html).*)",
+      "source": "/((?!privacy\\.html|terms\\.html|googlef09176216b7d6175\\.html).*)",
       "destination": "/index.html"
     }
   ]
