@@ -242,6 +242,9 @@ export function App() {
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [editingDocTitle, setEditingDocTitle] = useState(false);
   const [docTitleDraft, setDocTitleDraft] = useState('');
+  const [showConnectorPopover, setShowConnectorPopover] = useState(false);
+  const [showPenPopover, setShowPenPopover] = useState(false);
+  const [showBottomViewMenu, setShowBottomViewMenu] = useState(false);
 
   // Presentation mode
   const [presentationActive, setPresentationActive] = useState(false);
@@ -1515,7 +1518,39 @@ export function App() {
                   <Menu className="w-4 h-4" />
                 </button>
                 {showBurgerMenu && (
-                  <div className="absolute left-0 mt-1.5 w-52 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
+                  <div className="absolute left-0 mt-1.5 w-60 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
+                    <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                      Board View
+                    </div>
+                    <div className="px-3 py-1 flex gap-1">
+                      {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
+                        <button
+                          key={vm}
+                          onClick={() => {
+                            setViewMode(vm);
+                            setShowBurgerMenu(false);
+                          }}
+                          className={`flex-1 py-1 rounded text-[11px] font-semibold ${
+                            viewMode === vm ? 'bg-[#282C33] text-white' : 'bg-[#FAFBFC] hover:bg-[#F2F3F5] text-[#282C33]'
+                          }`}
+                        >
+                          {vm[0] + vm.slice(1).toLowerCase()}
+                        </button>
+                      ))}
+                    </div>
+                    <hr className="my-1 border-[#F2F3F5]" />
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowSearch(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <Search className="w-3.5 h-3.5 text-[#282C33]" /> Find on Canvas (Ctrl+F)
+                    </button>
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowBacklinks((v) => !v); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                    >
+                      <Link2 className="w-3.5 h-3.5 text-[#AB4200]" /> {showBacklinks ? 'Hide Backlinks Panel' : 'Backlinks Panel'}
+                    </button>
                     <button
                       onClick={() => { setShowBurgerMenu(false); setShowTemplates(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
@@ -1527,6 +1562,35 @@ export function App() {
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <History className="w-3.5 h-3.5 text-[#635DFF]" /> Version History
+                    </button>
+                    <button
+                      onClick={() => {
+                        setGridStyle((g) => (g === 'SQUARE' ? 'DOT' : g === 'DOT' ? 'NONE' : 'SQUARE'));
+                      }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-2"><Grid className="w-3.5 h-3.5 text-slate-600" /> Canvas Grid</span>
+                      <span className="text-[10px] font-bold text-[#2888FA]">{gridStyle[0] + gridStyle.slice(1).toLowerCase()}</span>
+                    </button>
+                    <button
+                      onClick={async () => {
+                        const next = !darkTheme;
+                        setDarkTheme(next);
+                        await dbStore.setPref('darkTheme', next);
+                      }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-2">
+                        {darkTheme ? <Sun className="w-3.5 h-3.5 text-amber-500" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />} Theme
+                      </span>
+                      <span className="text-[10px] font-bold text-[#6B7280]">{darkTheme ? 'Dark' : 'Light'}</span>
+                    </button>
+                    <button
+                      onClick={() => { setShowBurgerMenu(false); setShowAiSettings(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
+                    >
+                      <span className="flex items-center gap-2"><BrainCircuit className="w-3.5 h-3.5 text-[#2888FA]" /> Atlas AI Settings</span>
+                      <span className="text-[10px] font-bold text-[#6B7280]">{aiSettings.mode === 'DISABLED' ? 'Off' : 'On'}</span>
                     </button>
                     <button
                       onClick={() => { setShowBurgerMenu(false); setShowExport(true); }}
@@ -1770,118 +1834,7 @@ export function App() {
             </div>
           </div>
 
-          {/* Formatting & Actions Toolbar */}
-          <div className="h-10 px-3 flex items-center gap-1.5 overflow-x-auto text-xs">
-            <button onClick={() => void handleUndo()} disabled={!canUndo} className="p-1.5 rounded hover:bg-slate-500/15 disabled:opacity-30" title="Undo (Ctrl+Z)">
-              <Undo2 className="w-4 h-4" />
-            </button>
-            <button onClick={() => void handleRedo()} disabled={!canRedo} className="p-1.5 rounded hover:bg-slate-500/15 disabled:opacity-30" title="Redo (Ctrl+Y)">
-              <Redo2 className="w-4 h-4" />
-            </button>
-
-            <div className="w-px h-5 bg-slate-400/30 mx-1" />
-
-            {/* Quick Fill Color Swatches for selected nodes */}
-            <div className="flex items-center gap-1">
-              {CARD_PALETTE.slice(0, 6).map((c) => (
-                <button
-                  key={c.hex}
-                  onClick={async () => {
-                    if (selectedNodeIds.size === 0) {
-                      setPenColor(c.hex);
-                      return;
-                    }
-                    pushUndo();
-                    const updated = boardNodes.map((n) =>
-                      selectedNodeIds.has(n.id) ? { ...n, colorHex: c.hex, updatedAt: Date.now() } : n
-                    );
-                    setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                    await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-                  }}
-                  style={{ backgroundColor: c.hex }}
-                  className="w-4 h-4 rounded-full border border-black/15 hover:scale-125 transition-transform"
-                  title={`Color: ${c.name}`}
-                />
-              ))}
-            </div>
-
-            <div className="w-px h-5 bg-slate-400/30 mx-1" />
-
-            <select
-              value={defaultConnectorStyle}
-              onChange={(e) => setDefaultConnectorStyle(e.target.value as ConnectorStyle)}
-              className="rounded border border-slate-400/35 bg-transparent px-2 py-0.5 text-[11px] font-medium outline-none"
-              title="Default Connector Line Style"
-            >
-              <option value="BEZIER" className="text-slate-900">Line: Curved</option>
-              <option value="ORTHOGONAL" className="text-slate-900">Line: Orthogonal</option>
-              <option value="STRAIGHT" className="text-slate-900">Line: Straight</option>
-              <option value="SKETCH" className="text-slate-900">Line: Sketch</option>
-            </select>
-
-            <button
-              onClick={() => setGridStyle((g) => (g === 'SQUARE' ? 'DOT' : g === 'DOT' ? 'NONE' : 'SQUARE'))}
-              className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1 text-[11px]"
-              title="Cycle Canvas Grid (Square / Dot / Off)"
-            >
-              <Grid className="w-3.5 h-3.5" /> Grid: {gridStyle[0] + gridStyle.slice(1).toLowerCase()}
-            </button>
-
-            <div className="w-px h-5 bg-slate-400/30 mx-1" />
-
-            {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
-              <button
-                key={vm}
-                onClick={() => setViewMode(vm)}
-                className={`px-2 py-0.5 rounded font-medium ${
-                  viewMode === vm ? 'bg-[#282C33] text-white font-bold' : 'hover:bg-slate-500/15'
-                }`}
-              >
-                {vm[0] + vm.slice(1).toLowerCase()}
-              </button>
-            ))}
-
-            <button
-              onClick={() => setShowBacklinks((v) => !v)}
-              className={`px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1 ${showBacklinks ? 'text-[#AB4200] font-bold' : ''}`}
-            >
-              <Link2 className="w-3.5 h-3.5" /> Links
-            </button>
-            <button onClick={() => setShowExport(true)} className="px-2 py-1 rounded hover:bg-slate-500/15 flex items-center gap-1">
-              Export
-            </button>
-
-            <button
-              onClick={async () => {
-                const next = !darkTheme;
-                setDarkTheme(next);
-                await dbStore.setPref('darkTheme', next);
-              }}
-              className="p-1.5 rounded hover:bg-slate-500/15"
-              title="Toggle Light / Dark Canvas"
-            >
-              {darkTheme ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            </button>
-
-            <div className="ml-auto flex items-center gap-1.5">
-              {aiActive && (
-                <button
-                  onClick={() => setShowAiChat((v) => !v)}
-                  className="px-2.5 py-1 rounded bg-[#2888FA]/15 text-[#1071E5] font-bold flex items-center gap-1"
-                >
-                  <Sparkles className="w-3.5 h-3.5" /> Atlas AI
-                </button>
-              )}
-              <button
-                onClick={() => setShowAiSettings(true)}
-                className="px-2.5 py-1 rounded border border-slate-400/35 hover:border-[#FA7811] flex items-center gap-1 font-semibold"
-              >
-                <BrainCircuit className="w-3.5 h-3.5 text-[#2888FA]" />
-                {aiSettings.mode === 'DISABLED' ? 'AI: Off' : `AI: ${aiSettings.mode.replace('_', ' ')}`}
-              </button>
-            </div>
-          </div>
-
+          {/* Breadcrumbs only when drilled into a nested Sub-Board */}
           {breadcrumbs.length > 1 && (
             <div className="px-3 py-1 border-t border-slate-500/15 flex items-center gap-1.5 text-xs">
               <span className="opacity-60">Path:</span>
@@ -1980,19 +1933,44 @@ export function App() {
                 <Type className="w-4 h-4" />
               </button>
 
-              {/* Connector Style / Quick Connect Tip */}
-              <button
-                onClick={() => {
-                  const order: ConnectorStyle[] = ['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'];
-                  const next = order[(order.indexOf(defaultConnectorStyle) + 1) % order.length];
-                  setDefaultConnectorStyle(next);
-                  showToast(`Connector style: ${next[0] + next.slice(1).toLowerCase()} (drag any card port)`);
-                }}
-                title="Cycle Connector Style & Drag Card Ports to Connect"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
-              >
-                <ArrowLeft className="w-4 h-4 rotate-[135deg]" />
-              </button>
+              {/* Connector Style / Quick Connect Popover */}
+              <div className="relative">
+                <button
+                  onClick={() => setShowConnectorPopover((v) => !v)}
+                  title="Connector Line Style (drag any card port)"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <ArrowLeft className="w-4 h-4 rotate-[135deg]" />
+                </button>
+                {showConnectorPopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute left-12 top-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                  >
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                      Connector Line
+                    </div>
+                    {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+                      <button
+                        key={st}
+                        onClick={() => {
+                          setDefaultConnectorStyle(st);
+                          setShowConnectorPopover(false);
+                          showToast(`Connector: ${st[0] + st.slice(1).toLowerCase()} (drag any card port)`);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between ${
+                          defaultConnectorStyle === st ? 'bg-[#FFF7ED] text-[#AB4200] font-bold' : 'hover:bg-[#FAFBFC]'
+                        }`}
+                      >
+                        <span>{st[0] + st.slice(1).toLowerCase()}</span>
+                        {defaultConnectorStyle === st && <Check className="w-3.5 h-3.5" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {/* Frame / Section */}
               <button
@@ -2022,7 +2000,7 @@ export function App() {
                 <ImagePlus className="w-4 h-4" />
               </button>
 
-              {/* Pen / Highlighter / Eraser / Laser */}
+              {/* Pen / Highlighter / Eraser / Select / Pan / Comment */}
               {[
                 { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen (P)' },
                 { mode: 'HIGHLIGHTER' as CanvasToolMode, icon: Highlighter, label: 'Highlighter' },
@@ -2033,7 +2011,10 @@ export function App() {
               ].map((t) => (
                 <button
                   key={t.mode}
-                  onClick={() => setToolMode(t.mode)}
+                  onClick={() => {
+                    setToolMode(t.mode);
+                    setShowPenPopover(t.mode === 'PEN' || t.mode === 'HIGHLIGHTER');
+                  }}
                   title={t.label}
                   className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                     toolMode === t.mode ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
@@ -2042,6 +2023,31 @@ export function App() {
                   <t.icon className="w-4 h-4" />
                 </button>
               ))}
+
+              {showPenPopover && (toolMode === 'PEN' || toolMode === 'HIGHLIGHTER') && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute left-14 bottom-24 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">Ink Color</span>
+                    <button onClick={() => setShowPenPopover(false)}>
+                      <X className="w-3.5 h-3.5 text-[#6B7280]" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {CARD_PALETTE.map((c) => (
+                      <button
+                        key={c.hex}
+                        onClick={() => setPenColor(c.hex)}
+                        style={{ backgroundColor: c.hex }}
+                        className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
+                        title={c.name}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <button
                 onClick={() => setShowShapeDrawer((v) => !v)}
@@ -2578,6 +2584,45 @@ export function App() {
                 setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
                 await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
               }}
+              onChangeSelectedColor={async (hex) => {
+                if (selectedNodeIds.size === 0) return;
+                pushUndo();
+                const updated = boardNodes.map((n) => {
+                  if (!selectedNodeIds.has(n.id)) return n;
+                  const isSticky = n.type === 'NOTE' && !!n.stickyFillHex;
+                  return {
+                    ...n,
+                    colorHex: hex,
+                    ...(isSticky ? { stickyFillHex: hex } : {}),
+                    updatedAt: Date.now(),
+                  };
+                });
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+                broadcastCurrentBoard(updated);
+              }}
+              onAdjustSelectedFontSize={async (delta) => {
+                if (selectedNodeIds.size === 0) return;
+                pushUndo();
+                const updated = boardNodes.map((n) =>
+                  selectedNodeIds.has(n.id)
+                    ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
+                    : n,
+                );
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+              }}
+              onToggleSelectedBold={async () => {
+                if (selectedNodeIds.size === 0) return;
+                pushUndo();
+                const updated = boardNodes.map((n) =>
+                  selectedNodeIds.has(n.id)
+                    ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
+                    : n,
+                );
+                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+              }}
             />
           )}
 
@@ -2673,8 +2718,8 @@ export function App() {
 
       {/* Bottom Lucidchart Page Tab Bar */}
       {!presentationActive && (
-        <footer className={`h-9 border-t px-3 flex items-center justify-between text-xs shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-          <div className="flex items-center gap-1 overflow-x-auto">
+        <footer className={`relative z-30 h-9 border-t px-3 flex items-center justify-between text-xs shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+          <div className="flex items-center gap-1">
             {documentPages.map((pg, idx) => {
               const active = pg.id === activeBoardId;
               return (
@@ -2715,15 +2760,59 @@ export function App() {
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
+
+            <div className="w-px h-4 bg-slate-400/30 mx-1" />
+
+            {/* Lucidchart Bottom View Switcher (opens only when clicked) */}
+            <div className="relative">
+              <button
+                onClick={() => setShowBottomViewMenu((v) => !v)}
+                className="px-2 py-0.5 rounded hover:bg-slate-500/15 flex items-center gap-1 text-[11px] font-medium"
+                title="Switch View (Canvas / Kanban / Table)"
+              >
+                <Columns3 className="w-3.5 h-3.5" />
+                <span>{viewMode === 'CANVAS' ? 'Views' : viewMode[0] + viewMode.slice(1).toLowerCase()}</span>
+              </button>
+              {showBottomViewMenu && (
+                <div className="absolute left-0 bottom-8 w-36 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1 z-50 text-xs">
+                  {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
+                    <button
+                      key={vm}
+                      onClick={() => {
+                        setViewMode(vm);
+                        setShowBottomViewMenu(false);
+                      }}
+                      className={`w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-[#FAFBFC] ${
+                        viewMode === vm ? 'font-bold text-[#AB4200]' : ''
+                      }`}
+                    >
+                      <span>{vm[0] + vm.slice(1).toLowerCase()}</span>
+                      {viewMode === vm && <Check className="w-3.5 h-3.5" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
+
           <div className="flex items-center gap-2 text-[11px]">
             <button
-              onClick={() => setViewMode((m) => (m === 'KANBAN' ? 'CANVAS' : 'KANBAN'))}
-              className="px-2 py-0.5 rounded hover:bg-slate-500/15 flex items-center gap-1 opacity-75 hover:opacity-100"
-              title="Toggle Kanban View"
+              onClick={() => void handleUndo()}
+              disabled={!canUndo}
+              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
+              title="Undo (Ctrl+Z)"
             >
-              <Columns3 className="w-3.5 h-3.5" /> Kanban
+              <Undo2 className="w-3.5 h-3.5" />
             </button>
+            <button
+              onClick={() => void handleRedo()}
+              disabled={!canRedo}
+              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
+              title="Redo (Ctrl+Y)"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <div className="w-px h-4 bg-slate-400/30 mx-0.5" />
             <span className="opacity-65 hidden sm:inline">
               Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
             </span>

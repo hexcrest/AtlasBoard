@@ -101,6 +101,9 @@ interface InfiniteCanvasProps {
   onBringToFront?: (ids: Set<string>) => void;
   onSendToBack?: (ids: Set<string>) => void;
   onToggleLock?: (ids: Set<string>) => void;
+  onChangeSelectedColor?: (hex: string) => void;
+  onAdjustSelectedFontSize?: (delta: number) => void;
+  onToggleSelectedBold?: () => void;
 }
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
@@ -168,9 +171,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onBringToFront,
   onSendToBack,
   onToggleLock,
+  onChangeSelectedColor,
+  onAdjustSelectedFontSize,
+  onToggleSelectedBold,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [showMinimap, setShowMinimap] = useState(true);
+  const [showSelectionColors, setShowSelectionColors] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string } | null>(null);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -1108,7 +1115,80 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 text-xs">
+          <div className="flex flex-wrap items-center justify-center gap-1 text-xs relative">
+            {onChangeSelectedColor && (
+              <div className="relative">
+                <button
+                  onClick={() => setShowSelectionColors((v) => !v)}
+                  className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1.5 font-medium"
+                  title="Fill / Accent Color"
+                >
+                  <span
+                    style={{
+                      backgroundColor:
+                        singleSelected?.stickyFillHex || singleSelected?.colorHex || '#FA7811',
+                    }}
+                    className="w-3.5 h-3.5 rounded-full border border-black/20"
+                  />
+                  <span>Color</span>
+                </button>
+                {showSelectionColors && (
+                  <div className="absolute top-9 left-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280] mb-1.5">
+                      Pick Color
+                    </div>
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {[
+                        '#FA7811', '#2888FA', '#635DFF', '#10B981', '#FB7185', '#F59E0B',
+                        '#B723F6', '#475569', '#FFF9B1', '#D4F5DD', '#B6E8FF', '#D8C7FF',
+                        '#FFCCE5', '#FDBA74', '#86EFAC', '#60A5FA', '#FFFFFF', '#334155',
+                      ].map((hex) => (
+                        <button
+                          key={hex}
+                          onClick={() => {
+                            onChangeSelectedColor(hex);
+                            setShowSelectionColors(false);
+                          }}
+                          style={{ backgroundColor: hex }}
+                          className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
+                          title={hex}
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {onAdjustSelectedFontSize && onToggleSelectedBold && (
+              <>
+                <button
+                  onClick={() => onAdjustSelectedFontSize(-2)}
+                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/20 font-semibold"
+                  title="Decrease Font Size"
+                >
+                  A-
+                </button>
+                <button
+                  onClick={() => onAdjustSelectedFontSize(2)}
+                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/20 font-semibold"
+                  title="Increase Font Size"
+                >
+                  A+
+                </button>
+                <button
+                  onClick={() => onToggleSelectedBold()}
+                  className={`px-2 py-1 rounded-lg hover:bg-slate-500/20 font-bold ${
+                    singleSelected?.fontWeight === 'bold' ? 'bg-slate-500/20' : ''
+                  }`}
+                  title="Toggle Bold"
+                >
+                  B
+                </button>
+                <div className="w-px h-4 bg-slate-400/30 mx-0.5" />
+              </>
+            )}
+
             {singleSelected ? (
               <>
                 <button onClick={() => onOpenEditor(singleSelected.id)} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
