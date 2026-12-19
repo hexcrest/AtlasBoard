@@ -15,6 +15,7 @@ declare global {
               error?: string;
               error_description?: string;
             }) => void;
+            error_callback?: (err: { type: string; message?: string }) => void;
           }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
           revoke: (token: string, done: () => void) => void;
         };
@@ -137,26 +138,49 @@ export async function loadGoogleIdentityScript(): Promise<void> {
   if (gisLoadPromise) return gisLoadPromise;
 
   gisLoadPromise = new Promise<void>((resolve, reject) => {
+    let done = false;
+    const finish = (ok: boolean, err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (ok) resolve();
+      else {
+        gisLoadPromise = null;
+        reject(err || new Error('Could not load Google Sign-In script.'));
+      }
+    };
+
+    const timer = window.setTimeout(() => {
+      if (window.google?.accounts?.oauth2) {
+        finish(true);
+      } else {
+        finish(false, new Error('Timed out loading Google Sign-In (check network or popup/ad blocker).'));
+      }
+    }, 8000);
+
     const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`) as HTMLScriptElement | null;
     if (existing) {
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Failed to load Google Sign-In script.')), {
+      existing.addEventListener('load', () => finish(true), { once: true });
+      existing.addEventListener('error', () => finish(false, new Error('Failed to load Google Sign-In script.')), {
         once: true,
       });
-      setTimeout(() => {
-        if (window.google?.accounts?.oauth2) resolve();
-      }, 600);
+      const poll = window.setInterval(() => {
+        if (window.google?.accounts?.oauth2) {
+          clearInterval(poll);
+          finish(true);
+        }
+      }, 150);
+      window.setTimeout(() => clearInterval(poll), 8000);
       return;
     }
+
     const script = document.createElement('script');
     script.src = GIS_SCRIPT_URL;
     script.async = true;
     script.defer = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      gisLoadPromise = null;
-      reject(new Error('Could not load Google Identity Services (check network/ad-blocker).'));
-    };
+    script.onload = () => finish(true);
+    script.onerror = () =>
+      finish(false, new Error('Could not load Google Identity Services (check network/ad-blocker).'));
     document.head.appendChild(script);
   });
   return gisLoadPromise;
@@ -176,16 +200,39 @@ export async function signInWithGooglePopup(
   }
 
   const tokenResp = await new Promise<{ accessToken: string; expiresIn: number }>((resolve, reject) => {
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error('Google Sign-In popup did not complete or was blocked by the browser.'));
+      }
+    }, 60_000);
+
     const client = oauth2.initTokenClient({
       client_id: clientId,
       scope: DRIVE_SCOPES,
       prompt: promptMode,
       callback: (resp) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error_description || resp.error || 'Google Sign-In was cancelled.'));
           return;
         }
         resolve({ accessToken: resp.access_token, expiresIn: resp.expires_in || 3600 });
+      },
+      error_callback: (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutId);
+        const msg =
+          err.type === 'popup_failed_to_open'
+            ? 'Google Sign-In popup was blocked by your browser — please allow popups for this site and retry.'
+            : err.type === 'popup_closed'
+              ? 'Google Sign-In popup was closed before signing in.'
+              : err.message || `Google Sign-In error (${err.type}).`;
+        reject(new Error(msg));
       },
     });
     client.requestAccessToken({ prompt: promptMode });
