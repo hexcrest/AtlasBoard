@@ -29,6 +29,7 @@ import {
   GridStyle,
   MIRO_STICKY_PALETTE,
   NodeLink,
+  PendingPlacement,
   PortSide,
   RemoteCursor,
   ShapeKind,
@@ -100,6 +101,9 @@ interface InfiniteCanvasProps {
   onDropShape?: (shapeData: { type: string; shapeKind?: string; title?: string }, worldPos: { x: number; y: number }) => void;
   onQuickCreateConnected?: (fromId: string, fromPort: PortSide, worldPos: { x: number; y: number }) => void;
   onCanvasInteract?: () => void;
+  pendingPlacement?: PendingPlacement | null;
+  onPlacePendingAt?: (worldPos: { x: number; y: number }) => void;
+  onCancelPendingPlacement?: () => void;
   onChangeSelectedColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
@@ -165,6 +169,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onDropShape,
   onQuickCreateConnected,
   onCanvasInteract,
+  pendingPlacement,
+  onPlacePendingAt,
+  onCancelPendingPlacement,
   onChangeSelectedColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
@@ -172,6 +179,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [showSelectionColors, setShowSelectionColors] = useState(false);
   const [showShapePicker, setShowShapePicker] = useState(false);
+  const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
@@ -260,6 +268,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     const world = screenToWorld(e.clientX, e.clientY);
 
+    if (pendingPlacement) {
+      if (e.button === 2) {
+        onCancelPendingPlacement?.();
+        return;
+      }
+      if (e.button === 0) {
+        onPlacePendingAt?.(world);
+        return;
+      }
+    }
+
     // Right-click always performs Select / Marquee Box Select
     if (e.button === 2) {
       interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
@@ -320,6 +339,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     const worldForCursor = screenToWorld(e.clientX, e.clientY);
+    if (pendingPlacement) {
+      setHoverWorld(worldForCursor);
+    }
     const nowTs = Date.now();
     if (onCursorMove && nowTs - lastCursorSentRef.current > 45) {
       lastCursorSentRef.current = nowTs;
@@ -443,6 +465,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     if (touchPointsRef.current.size < 2) pinchStartRef.current = null;
 
     const worldForCursor = screenToWorld(e.clientX, e.clientY);
+    if (pendingPlacement) {
+      setHoverWorld(worldForCursor);
+    }
     const nowTs = Date.now();
     if (onCursorMove && nowTs - lastCursorSentRef.current > 45) {
       lastCursorSentRef.current = nowTs;
@@ -587,11 +612,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         backgroundSize: bgGridSize,
         backgroundPosition: bgGridPos,
         cursor:
-          isSpacePressed || toolMode === 'PAN'
-            ? 'grab'
-            : toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'BOX_SELECT' || toolMode === 'ERASER' || toolMode === 'COMMENT' || toolMode === 'LASER'
-              ? 'crosshair'
-              : 'default',
+          pendingPlacement
+            ? 'crosshair'
+            : isSpacePressed || toolMode === 'PAN'
+              ? 'grab'
+              : toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'BOX_SELECT' || toolMode === 'ERASER' || toolMode === 'COMMENT' || toolMode === 'LASER'
+                ? 'crosshair'
+                : 'default',
       }}
       className="relative w-full h-full overflow-hidden touch-none"
     >
@@ -883,6 +910,48 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               ),
           )}
         </svg>
+      )}
+
+      {/* Live Placement Selector Ghost Preview + Prompt Banner */}
+      {pendingPlacement && (
+        <>
+          {hoverWorld && (() => {
+            const pw = (pendingPlacement.partial.width ?? 220) * zoom;
+            const ph = (pendingPlacement.partial.height ?? 130) * zoom;
+            const sx = hoverWorld.x * zoom + pan.x - pw / 2;
+            const sy = hoverWorld.y * zoom + pan.y - ph / 2;
+            const color = pendingPlacement.partial.stickyFillHex || pendingPlacement.partial.colorHex || '#2888FA';
+            return (
+              <div
+                style={{
+                  transform: `translate(${sx}px, ${sy}px)`,
+                  width: pw,
+                  height: ph,
+                  borderColor: color,
+                  backgroundColor: `${color}1F`,
+                }}
+                className="absolute top-0 left-0 pointer-events-none z-40 rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2 text-center shadow-lg"
+              >
+                <span className="px-2 py-0.5 rounded-full bg-white/95 text-[#282C33] text-[11px] font-bold shadow-xs border border-[#DFE3E8]">
+                  Click to place {pendingPlacement.label}
+                </span>
+              </div>
+            );
+          })()}
+
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#282C33] text-white px-4 py-1.5 text-xs font-semibold shadow-xl flex items-center gap-3"
+          >
+            <span>Click anywhere on board to place <strong>{pendingPlacement.label}</strong></span>
+            <button
+              onClick={() => onCancelPendingPlacement?.()}
+              className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px]"
+            >
+              Cancel (Esc)
+            </button>
+          </div>
+        </>
       )}
 
       {/* Pinned Comments Layer */}

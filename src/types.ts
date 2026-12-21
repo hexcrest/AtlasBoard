@@ -305,6 +305,12 @@ export const MIRO_REACTIONS = [
   { emoji: '👋', label: 'Hey' },
 ] as const;
 
+export interface PendingPlacement {
+  label: string;
+  partial: Partial<CanvasNode> & { type: CanvasNode['type'] };
+  bulkLines?: string[];
+}
+
 export function uid(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
     return crypto.randomUUID();

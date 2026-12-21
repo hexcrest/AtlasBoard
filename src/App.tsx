@@ -56,6 +56,7 @@ import {
   GridStyle,
   MIRO_REACTIONS,
   NodeLink,
+  PendingPlacement,
   PortSide,
   RemoteCursor,
   ShapeKind,
@@ -227,6 +228,7 @@ export function App() {
   const [showTextPopover, setShowTextPopover] = useState(false);
   const [showFramePopover, setShowFramePopover] = useState(false);
   const [showMediaPopover, setShowMediaPopover] = useState(false);
+  const [pendingPlacement, setPendingPlacement] = useState<PendingPlacement | null>(null);
 
   const closeAllToolPopovers = useCallback(() => {
     setShowStickyPopover(false);
@@ -1090,7 +1092,8 @@ export function App() {
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && !inInput && !modalOpen) {
         void handleDeleteSelected();
       } else if (e.key === 'Escape') {
-        if (presentationActive) setPresentationActive(false);
+        if (pendingPlacement) setPendingPlacement(null);
+        else if (presentationActive) setPresentationActive(false);
         else if (showSearch) setShowSearch(false);
         else if (editingNodeId) setEditingNodeId(null);
         else setSelectedNodeIds(new Set());
@@ -1140,6 +1143,7 @@ export function App() {
     fullscreenPdfNodeId,
     showShareDialog,
     presentationActive,
+    pendingPlacement,
     presentationIndex,
     presentationSlideIds,
     boardNodes,
@@ -1883,14 +1887,17 @@ export function App() {
                         key={preset.label}
                         onClick={() => {
                           closeAllToolPopovers();
-                          void addNode({
-                            type: 'TEXT',
-                            title: preset.sample,
-                            colorHex: '#282C33',
-                            fontSize: preset.fontSize,
-                            fontWeight: preset.weight,
-                            width: preset.w,
-                            height: preset.h,
+                          setPendingPlacement({
+                            label: preset.label,
+                            partial: {
+                              type: 'TEXT',
+                              title: preset.sample,
+                              colorHex: '#282C33',
+                              fontSize: preset.fontSize,
+                              fontWeight: preset.weight,
+                              width: preset.w,
+                              height: preset.h,
+                            },
                           });
                         }}
                         className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between"
@@ -1979,14 +1986,17 @@ export function App() {
                         key={fp.label}
                         onClick={() => {
                           closeAllToolPopovers();
-                          void addNode({
-                            type: 'FRAME',
-                            title: fp.label,
-                            content: 'Double-click to open nested board',
-                            shapeKind: 'FRAME',
-                            colorHex: '#2888FA',
-                            width: fp.w,
-                            height: fp.h,
+                          setPendingPlacement({
+                            label: fp.label,
+                            partial: {
+                              type: 'FRAME',
+                              title: fp.label,
+                              content: 'Double-click to open nested board',
+                              shapeKind: 'FRAME',
+                              colorHex: '#2888FA',
+                              width: fp.w,
+                              height: fp.h,
+                            },
                           });
                         }}
                         className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED]"
@@ -2024,13 +2034,16 @@ export function App() {
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
-                        void addNode({
-                          type: 'NOTE',
-                          title: 'Note Card',
-                          content: 'Double-click to edit Markdown or checklists.',
-                          colorHex: '#FA7811',
-                          width: 250,
-                          height: 165,
+                        setPendingPlacement({
+                          label: 'Note Card',
+                          partial: {
+                            type: 'NOTE',
+                            title: 'Note Card',
+                            content: 'Double-click to edit Markdown or checklists.',
+                            colorHex: '#FA7811',
+                            width: 250,
+                            height: 165,
+                          },
                         });
                       }}
                       className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
@@ -2040,13 +2053,16 @@ export function App() {
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
-                        void addNode({
-                          type: 'CODE',
-                          title: 'Code Block',
-                          content: 'function process(input: string) {\n  return input.trim();\n}',
-                          colorHex: '#635DFF',
-                          width: 310,
-                          height: 185,
+                        setPendingPlacement({
+                          label: 'Code Block',
+                          partial: {
+                            type: 'CODE',
+                            title: 'Code Block',
+                            content: 'function process(input: string) {\n  return input.trim();\n}',
+                            colorHex: '#635DFF',
+                            width: 310,
+                            height: 185,
+                          },
                         });
                       }}
                       className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
@@ -2225,44 +2241,34 @@ export function App() {
                 <MiroStickyPopover
                   onPickStickyColor={(hex) => {
                     closeAllToolPopovers();
-                    void addNode({
-                      type: 'NOTE',
-                      title: 'Sticky Note',
-                      content: 'Double-click to edit sticky note',
-                      colorHex: hex,
-                      stickyFillHex: hex,
-                      width: 210,
-                      height: 210,
+                    setPendingPlacement({
+                      label: 'Sticky Note',
+                      partial: {
+                        type: 'NOTE',
+                        title: 'Sticky Note',
+                        content: 'Double-click to edit sticky note',
+                        colorHex: hex,
+                        stickyFillHex: hex,
+                        width: 210,
+                        height: 210,
+                      },
                     });
                   }}
                   onBulkCreateStickies={(lines, hex) => {
                     closeAllToolPopovers();
-                    const center = viewportCenterWorld();
-                    const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(lines.length))));
-                    const baseTop =
-                      boardNodes.length > 0
-                        ? Math.max(...boardNodes.map((n) => n.y + n.height)) + 40
-                        : center.y - 120;
-                    const baseLeft =
-                      boardNodes.length > 0
-                        ? Math.min(...boardNodes.map((n) => n.x))
-                        : center.x - (cols * 230) / 2;
-                    lines.forEach((line, idx) => {
-                      const col = idx % cols;
-                      const row = Math.floor(idx / cols);
-                      void addNode({
+                    setPendingPlacement({
+                      label: `${lines.length} Sticky Notes`,
+                      bulkLines: lines,
+                      partial: {
                         type: 'NOTE',
-                        title: line,
-                        content: line,
+                        title: lines[0] || 'Sticky Note',
+                        content: lines[0] || '',
                         colorHex: hex,
                         stickyFillHex: hex,
-                        x: baseLeft + col * 230,
-                        y: baseTop + row * 230,
                         width: 210,
                         height: 210,
-                      });
+                      },
                     });
-                    showToast(`Created ${lines.length} sticky notes`);
                   }}
                   onClose={() => setShowStickyPopover(false)}
                 />
@@ -2291,13 +2297,16 @@ export function App() {
                       }}
                       onClick={() => {
                         closeAllToolPopovers();
-                        void addNode({
-                          type: 'SHAPE',
-                          title: s.label,
-                          shapeKind: s.kind,
-                          colorHex: '#2888FA',
-                          width: s.kind === 'DIAMOND' ? 160 : 175,
-                          height: s.kind === 'DIAMOND' ? 115 : 85,
+                        setPendingPlacement({
+                          label: s.label,
+                          partial: {
+                            type: 'SHAPE',
+                            title: s.label,
+                            shapeKind: s.kind,
+                            colorHex: '#2888FA',
+                            width: s.kind === 'DIAMOND' ? 160 : 175,
+                            height: s.kind === 'DIAMOND' ? 115 : 85,
+                          },
                         });
                       }}
                       className={`px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing ${
@@ -2336,6 +2345,37 @@ export function App() {
             reactions={reactions}
             votingActive={votingActive}
             onCanvasInteract={closeAllToolPopovers}
+            pendingPlacement={pendingPlacement}
+            onCancelPendingPlacement={() => setPendingPlacement(null)}
+            onPlacePendingAt={(worldPos) => {
+              if (!pendingPlacement) return;
+              const p = pendingPlacement;
+              setPendingPlacement(null);
+              if (p.bulkLines && p.bulkLines.length > 0) {
+                const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(p.bulkLines.length))));
+                const startX = worldPos.x - (cols * 230) / 2;
+                const startY = worldPos.y - 105;
+                p.bulkLines.forEach((line, idx) => {
+                  const col = idx % cols;
+                  const row = Math.floor(idx / cols);
+                  void addNode({
+                    ...p.partial,
+                    title: line,
+                    content: line,
+                    x: startX + col * 230,
+                    y: startY + row * 230,
+                  });
+                });
+                return;
+              }
+              const w = p.partial.width ?? 220;
+              const h = p.partial.height ?? 130;
+              void addNode({
+                ...p.partial,
+                x: worldPos.x - w / 2,
+                y: worldPos.y - h / 2,
+              });
+            }}
             onVoteNode={async (id) => {
               const target = boardNodes.find((n) => n.id === id);
               if (!target) return;
