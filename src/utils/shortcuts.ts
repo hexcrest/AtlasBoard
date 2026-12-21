@@ -12,7 +12,12 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
   {
     title: 'Tools & Click-to-Place',
     items: [
-      { keys: 'V', label: 'Move Board / Select' },
+      { keys: 'V', label: 'Select / Move Mode' },
+      { keys: 'H', label: 'Pan Board Mode' },
+      { keys: 'X', label: 'Expand Canvas Spacing' },
+      { keys: 'Z or L', label: 'Laser Pointer' },
+      { keys: '.', label: 'Cursor Chat Bubble' },
+      { keys: 'Ctrl+Alt+S', label: 'Freehand Lasso Select' },
       { keys: 'N', label: 'Sticky Note (Click to Place)' },
       { keys: 'Shift+N', label: 'Sticky Color & Bulk Selector' },
       { keys: 'S', label: 'Toggle Shapes Selector' },

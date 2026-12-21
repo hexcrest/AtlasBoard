@@ -21,6 +21,16 @@ export const ConnectorLineShapeIcon: React.FC<{
       </svg>
     );
   }
+  if (style === 'CYCLICAL') {
+    return (
+      <svg viewBox="0 0 36 20" className={className} fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M 8 8 A 10 6 0 0 1 27 8" />
+        <polyline points="24,5 28,8.5 24,10.5" />
+        <path d="M 28 12 A 10 6 0 0 1 9 12" />
+        <polyline points="12,15 8,11.5 12,9.5" />
+      </svg>
+    );
+  }
   if (style === 'SKETCH') {
     return (
       <svg viewBox="0 0 36 20" className={className} fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

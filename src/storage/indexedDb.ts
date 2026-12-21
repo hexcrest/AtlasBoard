@@ -12,7 +12,7 @@ import {
 } from '../types';
 
 const DB_NAME = 'atlasboard_offline_db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const STORES = [
   'users',
@@ -37,9 +37,18 @@ function openDb(): Promise<IDBDatabase> {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
+      const tx = req.transaction;
       for (const s of STORES) {
+        let store: IDBObjectStore;
         if (!db.objectStoreNames.contains(s)) {
-          db.createObjectStore(s, { keyPath: s === 'prefs' ? 'key' : 'id' });
+          store = db.createObjectStore(s, { keyPath: s === 'prefs' ? 'key' : 'id' });
+        } else if (tx) {
+          store = tx.objectStore(s);
+        } else {
+          continue;
+        }
+        if ((s === 'nodes' || s === 'connectors' || s === 'strokes' || s === 'snapshots') && !store.indexNames.contains('by_board')) {
+          store.createIndex('by_board', 'boardId', { unique: false });
         }
       }
     };
@@ -89,6 +98,35 @@ async function deleteItem(store: StoreName, key: string): Promise<void> {
   });
 }
 
+async function getAllByBoard<T>(store: 'nodes' | 'connectors' | 'strokes' | 'snapshots', boardId: string): Promise<T[]> {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readonly');
+    const objStore = tx.objectStore(store);
+    if (objStore.indexNames.contains('by_board')) {
+      const req = objStore.index('by_board').getAll(IDBKeyRange.only(boardId));
+      req.onsuccess = () => resolve(req.result as T[]);
+      req.onerror = () => reject(req.error);
+    } else {
+      const req = objStore.getAll();
+      req.onsuccess = () => resolve((req.result as Array<T & { boardId?: string }>).filter((x) => x.boardId === boardId));
+      req.onerror = () => reject(req.error);
+    }
+  });
+}
+
+async function putBatch<T>(store: StoreName, items: T[]): Promise<void> {
+  if (items.length === 0) return;
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, 'readwrite');
+    const objStore = tx.objectStore(store);
+    for (const item of items) objStore.put(item);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 export const dbStore = {
   getAllUsers: () => getAll<UserAccount>('users'),
   getUserById: (id: string) => getByKey<UserAccount>('users', id),
@@ -117,7 +155,9 @@ export const dbStore = {
   },
 
   getAllNodes: () => getAll<CanvasNode>('nodes'),
+  getNodesByBoard: (boardId: string) => getAllByBoard<CanvasNode>('nodes', boardId),
   saveNode: (n: CanvasNode) => putItem('nodes', n),
+  saveNodesBatch: (items: CanvasNode[]) => putBatch('nodes', items),
   deleteNode: async (nodeId: string) => {
     await deleteItem('nodes', nodeId);
     const [conns, links] = await Promise.all([
@@ -135,12 +175,23 @@ export const dbStore = {
   },
 
   getAllConnectors: () => getAll<BoardConnector>('connectors'),
+  getConnectorsByBoard: (boardId: string) => getAllByBoard<BoardConnector>('connectors', boardId),
   saveConnector: (c: BoardConnector) => putItem('connectors', c),
   deleteConnector: (id: string) => deleteItem('connectors', id),
 
   getAllStrokes: () => getAll<FreehandStroke>('strokes'),
+  getStrokesByBoard: (boardId: string) => getAllByBoard<FreehandStroke>('strokes', boardId),
   saveStroke: (s: FreehandStroke) => putItem('strokes', s),
   deleteStroke: (id: string) => deleteItem('strokes', id),
+
+  getBoardContent: async (boardId: string) => {
+    const [nodes, connectors, strokes] = await Promise.all([
+      getAllByBoard<CanvasNode>('nodes', boardId),
+      getAllByBoard<BoardConnector>('connectors', boardId),
+      getAllByBoard<FreehandStroke>('strokes', boardId),
+    ]);
+    return { nodes, connectors, strokes };
+  },
 
   getAllLinks: () => getAll<NodeLink>('links'),
   saveLink: (l: NodeLink) => putItem('links', l),

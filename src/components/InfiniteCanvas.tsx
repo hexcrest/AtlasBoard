@@ -1,6 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlignCenter,
   AlignHorizontalJustifyCenter,
+  AlignLeft,
+  AlignRight,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -8,12 +11,15 @@ import {
   Edit3,
   Focus,
   FolderOpen,
+  GripVertical,
   Link2,
+  Lock,
   Maximize2,
   MessageSquare,
   Send,
   Sparkles,
   Trash2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -88,6 +94,8 @@ interface InfiniteCanvasProps {
   onAddStroke: (points: StrokePoint[], isHighlighter: boolean) => void;
   onOpenEditor: (id: string) => void;
   onOpenSubBoard: (node: CanvasNode) => void;
+  onGridLayoutFrame?: (frame: CanvasNode) => void;
+  onPaintFormatTarget?: (targetNodeId: string) => void;
   onOpenPdfFullscreen: (id: string) => void;
   onSpotlightToggle: (id: string) => void;
   onOpenLinkPicker: (id: string) => void;
@@ -156,6 +164,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onAddStroke,
   onOpenEditor,
   onOpenSubBoard,
+  onGridLayoutFrame,
+  onPaintFormatTarget,
   onOpenPdfFullscreen,
   onSpotlightToggle,
   onOpenLinkPicker,
@@ -178,9 +188,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onToggleSelectedBold,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState({ w: 1400, h: 900 });
   const [showSelectionColors, setShowSelectionColors] = useState(false);
   const [showShapePicker, setShowShapePicker] = useState(false);
+  const [showBorderMenu, setShowBorderMenu] = useState(false);
   const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
+  const [cursorChatText, setCursorChatText] = useState('');
+  const [freehandLasso, setFreehandLasso] = useState<StrokePoint[]>([]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
@@ -190,6 +204,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [draftCommentText, setDraftCommentText] = useState('');
   const [replyText, setReplyText] = useState('');
   const lastCursorSentRef = useRef(0);
+  const rafMoveRef = useRef<number | null>(null);
   const [pendingConn, setPendingConn] = useState<{
     fromId: string;
     fromPort: PortSide;
@@ -197,13 +212,28 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     curWorld: { x: number; y: number };
   } | null>(null);
 
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const updateSize = () => setViewportSize({ w: el.clientWidth || 1400, h: el.clientHeight || 900 });
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      if (rafMoveRef.current !== null) cancelAnimationFrame(rafMoveRef.current);
+    };
+  }, []);
+
   const interactionRef = useRef<{
-    type: 'PAN' | 'DRAG_NODE' | 'RESIZE_NODE' | 'BOX_SELECT' | 'STROKE' | 'CONNECT' | null;
+    type: 'PAN' | 'DRAG_NODE' | 'RESIZE_NODE' | 'ROTATE_NODE' | 'EXPAND' | 'FREEHAND_SELECT' | 'BOX_SELECT' | 'STROKE' | 'CONNECT' | null;
     startX: number;
     startY: number;
     startPan: { x: number; y: number };
     targetNodeId?: string;
     nodeOrigins?: Map<string, { x: number; y: number; w: number; h: number }>;
+    expandAxis?: 'X' | 'Y';
+    expandStartWorld?: { x: number; y: number };
     undoPushed?: boolean;
   }>({ type: null, startX: 0, startY: 0, startPan: pan });
 
@@ -230,6 +260,57 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   }, [spotlightNodeId, connectors]);
 
   const nodesMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+
+  // Spatial Viewport Culling: keeps 60fps even with hundreds of nodes & 15+ open tabs
+  const viewBounds = useMemo(() => {
+    const pad = 280 / Math.max(0.15, zoom);
+    return {
+      minX: -pan.x / zoom - pad,
+      maxX: (viewportSize.w - pan.x) / zoom + pad,
+      minY: -pan.y / zoom - pad,
+      maxY: (viewportSize.h - pan.y) / zoom + pad,
+    };
+  }, [pan.x, pan.y, zoom, viewportSize.w, viewportSize.h]);
+
+  const visibleNodes = useMemo(
+    () =>
+      nodes.filter(
+        (n) =>
+          selectedNodeIds.has(n.id) ||
+          spotlightNodeId === n.id ||
+          (n.x + n.width >= viewBounds.minX &&
+            n.x <= viewBounds.maxX &&
+            n.y + n.height >= viewBounds.minY &&
+            n.y <= viewBounds.maxY),
+      ),
+    [nodes, selectedNodeIds, spotlightNodeId, viewBounds],
+  );
+
+  const visibleConnectors = useMemo(
+    () =>
+      connectors.filter((c) => {
+        if (selectedConnectorId === c.id) return true;
+        const f = nodesMap.get(c.fromNodeId);
+        const t = nodesMap.get(c.toNodeId);
+        if (!f || !t) return false;
+        const minX = Math.min(f.x, t.x);
+        const maxX = Math.max(f.x + f.width, t.x + t.width);
+        const minY = Math.min(f.y, t.y);
+        const maxY = Math.max(f.y + f.height, t.y + t.height);
+        return maxX >= viewBounds.minX && minX <= viewBounds.maxX && maxY >= viewBounds.minY && minY <= viewBounds.maxY;
+      }),
+    [connectors, selectedConnectorId, nodesMap, viewBounds],
+  );
+
+  const visibleStrokes = useMemo(
+    () =>
+      strokes.filter((s) =>
+        s.points.some(
+          (pt) => pt.x >= viewBounds.minX && pt.x <= viewBounds.maxX && pt.y >= viewBounds.minY && pt.y <= viewBounds.maxY,
+        ),
+      ),
+    [strokes, viewBounds],
+  );
 
   const handleWheel = (e: React.WheelEvent) => {
     e.preventDefault();
@@ -265,6 +346,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     onCanvasInteract?.();
     setShowSelectionColors(false);
     setShowShapePicker(false);
+    setShowBorderMenu(false);
     onSelectConnector(null);
 
     const world = screenToWorld(e.clientX, e.clientY);
@@ -289,6 +371,25 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     if (isSpacePressed || e.button === 1 || toolMode === 'PAN') {
       interactionRef.current = { type: 'PAN', startX: e.clientX, startY: e.clientY, startPan: pan };
+      return;
+    }
+    if (toolMode === 'FREEHAND_SELECT') {
+      interactionRef.current = { type: 'FREEHAND_SELECT', startX: world.x, startY: world.y, startPan: pan };
+      setFreehandLasso([{ x: world.x, y: world.y }]);
+      return;
+    }
+    if (toolMode === 'EXPAND') {
+      const origins = new Map<string, { x: number; y: number; w: number; h: number }>();
+      for (const n of nodes) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
+      interactionRef.current = {
+        type: 'EXPAND',
+        startX: e.clientX,
+        startY: e.clientY,
+        startPan: pan,
+        nodeOrigins: origins,
+        expandStartWorld: world,
+        undoPushed: false,
+      };
       return;
     }
     if (toolMode === 'BOX_SELECT') {
@@ -340,7 +441,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     const worldForCursor = screenToWorld(e.clientX, e.clientY);
-    if (pendingPlacement) {
+    if (pendingPlacement || toolMode === 'CURSOR_CHAT') {
       setHoverWorld(worldForCursor);
     }
     const nowTs = Date.now();
@@ -353,112 +454,166 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     const st = interactionRef.current;
     if (!st.type) return;
 
-    if (st.type === 'PAN') {
-      const dx = e.clientX - st.startX;
-      const dy = e.clientY - st.startY;
-      onChangePanZoom({ x: st.startPan.x + dx, y: st.startPan.y + dy }, zoom);
-      return;
-    }
+    const clientX = e.clientX;
+    const clientY = e.clientY;
+    if (rafMoveRef.current !== null) cancelAnimationFrame(rafMoveRef.current);
+    rafMoveRef.current = requestAnimationFrame(() => {
+      rafMoveRef.current = null;
+      if (st.type === 'PAN') {
+        const dx = clientX - st.startX;
+        const dy = clientY - st.startY;
+        onChangePanZoom({ x: st.startPan.x + dx, y: st.startPan.y + dy }, zoom);
+        return;
+      }
 
-    const world = screenToWorld(e.clientX, e.clientY);
+      const world = screenToWorld(clientX, clientY);
 
-    if (st.type === 'BOX_SELECT') {
-      setBoxRect({ x1: st.startX, y1: st.startY, x2: world.x, y2: world.y });
-      return;
-    }
+      if (st.type === 'BOX_SELECT') {
+        setBoxRect({ x1: st.startX, y1: st.startY, x2: world.x, y2: world.y });
+        return;
+      }
 
-    if (st.type === 'STROKE') {
-      if (toolMode === 'LASER') {
-        const now = Date.now();
-        const nextTrail = [...laserTrail.filter((pt) => now - pt.t < 1400), { x: world.x, y: world.y, t: now }];
-        setLaserTrail(nextTrail);
-        onCursorMove?.(world, nextTrail);
-      } else if (toolMode === 'ERASER') {
-        if (onDeleteStroke) {
-          for (const s of strokes) {
-            if (s.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) < 18 / zoom)) {
-              onDeleteStroke(s.id);
-              break;
+      if (st.type === 'FREEHAND_SELECT') {
+        setFreehandLasso((prev) => [...prev, { x: world.x, y: world.y }]);
+        return;
+      }
+
+      if (st.type === 'EXPAND' && st.nodeOrigins && st.expandStartWorld) {
+        const dxWorld = (clientX - st.startX) / zoom;
+        const dyWorld = (clientY - st.startY) / zoom;
+        if (!st.undoPushed && (Math.abs(dxWorld) > 2 || Math.abs(dyWorld) > 2)) {
+          onPushUndo();
+          st.undoPushed = true;
+        }
+        const axis = Math.abs(dxWorld) >= Math.abs(dyWorld) ? 'X' : 'Y';
+        const anchor = st.expandStartWorld;
+        onMoveNodes((prev) =>
+          prev.map((n) => {
+            const orig = st.nodeOrigins!.get(n.id);
+            if (!orig) return n;
+            if (axis === 'X' && orig.x >= anchor.x) return { ...n, x: orig.x + dxWorld };
+            if (axis === 'Y' && orig.y >= anchor.y) return { ...n, y: orig.y + dyWorld };
+            return orig ? { ...n, x: orig.x, y: orig.y } : n;
+          }),
+        );
+        return;
+      }
+
+      if (st.type === 'STROKE') {
+        if (toolMode === 'LASER') {
+          const now = Date.now();
+          const nextTrail = [...laserTrail.filter((pt) => now - pt.t < 1400), { x: world.x, y: world.y, t: now }];
+          setLaserTrail(nextTrail);
+          onCursorMove?.(world, nextTrail);
+        } else if (toolMode === 'ERASER') {
+          if (onDeleteStroke) {
+            for (const s of strokes) {
+              if (s.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) < 18 / zoom)) {
+                onDeleteStroke(s.id);
+                break;
+              }
+            }
+          }
+        } else {
+          setActiveStroke((prev) => [...prev, { x: world.x, y: world.y }]);
+        }
+        return;
+      }
+
+      if (st.type === 'CONNECT') {
+        setPendingConn((prev) => (prev ? { ...prev, curWorld: world } : null));
+        return;
+      }
+
+      if (st.type === 'DRAG_NODE' && st.nodeOrigins) {
+        const dxWorld = (clientX - st.startX) / zoom;
+        const dyWorld = (clientY - st.startY) / zoom;
+        if (!st.undoPushed && (Math.abs(dxWorld) > 1 || Math.abs(dyWorld) > 1)) {
+          onPushUndo();
+          st.undoPushed = true;
+        }
+
+        let adjDx = dxWorld;
+        let adjDy = dyWorld;
+        const nextGuides: AlignmentGuide[] = [];
+
+        if (st.nodeOrigins.size === 1) {
+          const [movingId, orig] = Array.from(st.nodeOrigins.entries())[0];
+          const mLeft = orig.x + dxWorld;
+          const mCx = mLeft + orig.w / 2;
+          const mTop = orig.y + dyWorld;
+          const mCy = mTop + orig.h / 2;
+          for (const o of visibleNodes) {
+            if (o.id === movingId) continue;
+            const oCx = o.x + o.width / 2;
+            const oCy = o.y + o.height / 2;
+            if (Math.abs(mLeft - o.x) < 8) {
+              adjDx = o.x - orig.x;
+              nextGuides.push({ isVertical: true, position: o.x });
+            } else if (Math.abs(mCx - oCx) < 8) {
+              adjDx = oCx - (orig.x + orig.w / 2);
+              nextGuides.push({ isVertical: true, position: oCx });
+            }
+            if (Math.abs(mTop - o.y) < 8) {
+              adjDy = o.y - orig.y;
+              nextGuides.push({ isVertical: false, position: o.y });
+            } else if (Math.abs(mCy - oCy) < 8) {
+              adjDy = oCy - (orig.y + orig.h / 2);
+              nextGuides.push({ isVertical: false, position: oCy });
             }
           }
         }
-      } else {
-        setActiveStroke((prev) => [...prev, { x: world.x, y: world.y }]);
-      }
-      return;
-    }
+        setGuides(nextGuides);
 
-    if (st.type === 'CONNECT') {
-      setPendingConn((prev) => (prev ? { ...prev, curWorld: world } : null));
-      return;
-    }
-
-    if (st.type === 'DRAG_NODE' && st.nodeOrigins) {
-      const dxWorld = (e.clientX - st.startX) / zoom;
-      const dyWorld = (e.clientY - st.startY) / zoom;
-      if (!st.undoPushed && (Math.abs(dxWorld) > 1 || Math.abs(dyWorld) > 1)) {
-        onPushUndo();
-        st.undoPushed = true;
+        onMoveNodes((prev) =>
+          prev.map((n) => {
+            const orig = st.nodeOrigins!.get(n.id);
+            return orig ? { ...n, x: orig.x + adjDx, y: orig.y + adjDy } : n;
+          }),
+        );
+        return;
       }
 
-      let adjDx = dxWorld;
-      let adjDy = dyWorld;
-      const nextGuides: AlignmentGuide[] = [];
-
-      if (st.nodeOrigins.size === 1) {
-        const [movingId, orig] = Array.from(st.nodeOrigins.entries())[0];
-        const mLeft = orig.x + dxWorld;
-        const mCx = mLeft + orig.w / 2;
-        const mTop = orig.y + dyWorld;
-        const mCy = mTop + orig.h / 2;
-        for (const o of nodes) {
-          if (o.id === movingId) continue;
-          const oCx = o.x + o.width / 2;
-          const oCy = o.y + o.height / 2;
-          if (Math.abs(mLeft - o.x) < 8) {
-            adjDx = o.x - orig.x;
-            nextGuides.push({ isVertical: true, position: o.x });
-          } else if (Math.abs(mCx - oCx) < 8) {
-            adjDx = oCx - (orig.x + orig.w / 2);
-            nextGuides.push({ isVertical: true, position: oCx });
-          }
-          if (Math.abs(mTop - o.y) < 8) {
-            adjDy = o.y - orig.y;
-            nextGuides.push({ isVertical: false, position: o.y });
-          } else if (Math.abs(mCy - oCy) < 8) {
-            adjDy = oCy - (orig.y + orig.h / 2);
-            nextGuides.push({ isVertical: false, position: oCy });
-          }
+      if (st.type === 'RESIZE_NODE' && st.targetNodeId && st.nodeOrigins) {
+        const orig = st.nodeOrigins.get(st.targetNodeId);
+        if (!orig) return;
+        if (!st.undoPushed) {
+          onPushUndo();
+          st.undoPushed = true;
         }
+        const dxWorld = (clientX - st.startX) / zoom;
+        const dyWorld = (clientY - st.startY) / zoom;
+        onMoveNodes((prev) =>
+          prev.map((n) =>
+            n.id === st.targetNodeId
+              ? {
+                  ...n,
+                  width: Math.max(n.type === 'DIVIDER' ? 40 : 100, orig.w + dxWorld),
+                  height: Math.max(n.type === 'DIVIDER' ? 24 : 44, orig.h + dyWorld),
+                }
+              : n,
+          ),
+        );
+        return;
       }
-      setGuides(nextGuides);
 
-      onMoveNodes((prev) =>
-        prev.map((n) => {
-          const orig = st.nodeOrigins!.get(n.id);
-          return orig ? { ...n, x: orig.x + adjDx, y: orig.y + adjDy } : n;
-        })
-      );
-      return;
-    }
-
-    if (st.type === 'RESIZE_NODE' && st.targetNodeId && st.nodeOrigins) {
-      const orig = st.nodeOrigins.get(st.targetNodeId);
-      if (!orig) return;
-      if (!st.undoPushed) {
-        onPushUndo();
-        st.undoPushed = true;
+      if (st.type === 'ROTATE_NODE' && st.targetNodeId && st.nodeOrigins) {
+        const orig = st.nodeOrigins.get(st.targetNodeId);
+        if (!orig) return;
+        if (!st.undoPushed) {
+          onPushUndo();
+          st.undoPushed = true;
+        }
+        const cx = orig.x + orig.w / 2;
+        const cy = orig.y + orig.h / 2;
+        const angleRad = Math.atan2(world.y - cy, world.x - cx);
+        let deg = Math.round((angleRad * 180) / Math.PI) + 135;
+        if (Math.abs(deg % 90) < 5) deg = Math.round(deg / 90) * 90;
+        onMoveNodes((prev) =>
+          prev.map((n) => (n.id === st.targetNodeId ? { ...n, rotation: deg } : n)),
+        );
       }
-      const dxWorld = (e.clientX - st.startX) / zoom;
-      const dyWorld = (e.clientY - st.startY) / zoom;
-      onMoveNodes((prev) =>
-        prev.map((n) =>
-          n.id === st.targetNodeId
-            ? { ...n, width: Math.max(160, orig.w + dxWorld), height: Math.max(100, orig.h + dyWorld) }
-            : n
-        )
-      );
-    }
+    });
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
@@ -497,6 +652,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       if (st.undoPushed) {
         onCommitNodes(nodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
       }
+    } else if (st.type === 'ROTATE_NODE' && st.targetNodeId) {
+      if (st.undoPushed) {
+        onCommitNodes(nodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
+      }
+    } else if (st.type === 'EXPAND' && st.undoPushed) {
+      onCommitNodes(nodes.map((n) => ({ ...n, updatedAt: Date.now() })));
+    } else if (st.type === 'FREEHAND_SELECT') {
+      if (freehandLasso.length >= 2) {
+        const minX = Math.min(...freehandLasso.map((p) => p.x));
+        const maxX = Math.max(...freehandLasso.map((p) => p.x));
+        const minY = Math.min(...freehandLasso.map((p) => p.y));
+        const maxY = Math.max(...freehandLasso.map((p) => p.y));
+        const hitIds = new Set(
+          nodes
+            .filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY)
+            .map((n) => n.id),
+        );
+        onSelectNodes(hitIds);
+      }
+      setFreehandLasso([]);
     } else if (st.type === 'BOX_SELECT' && boxRect) {
       const minX = Math.min(boxRect.x1, boxRect.x2);
       const maxX = Math.max(boxRect.x1, boxRect.x2);
@@ -617,9 +792,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             ? 'crosshair'
             : isSpacePressed || toolMode === 'PAN'
               ? 'grab'
-              : toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'BOX_SELECT' || toolMode === 'ERASER' || toolMode === 'COMMENT' || toolMode === 'LASER'
-                ? 'crosshair'
-                : 'default',
+              : toolMode === 'EXPAND'
+                ? 'ew-resize'
+                : toolMode === 'PAINT_FORMAT'
+                  ? 'copy'
+                  : toolMode === 'PEN' ||
+                      toolMode === 'HIGHLIGHTER' ||
+                      toolMode === 'BOX_SELECT' ||
+                      toolMode === 'FREEHAND_SELECT' ||
+                      toolMode === 'ERASER' ||
+                      toolMode === 'COMMENT' ||
+                      toolMode === 'LASER'
+                    ? 'crosshair'
+                    : 'default',
       }}
       className="relative w-full h-full overflow-hidden touch-none"
     >
@@ -658,8 +843,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           )
         )}
 
-        {/* Connectors */}
-        {connectors.map((c) => {
+        {/* Connectors (spatially culled for zero lag) */}
+        {visibleConnectors.map((c) => {
           const fromNode = nodesMap.get(c.fromNodeId);
           const toNode = nodesMap.get(c.toNodeId);
           if (!fromNode || !toNode) return null;
@@ -682,6 +867,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             d = `M ${sx} ${sy} L ${mx} ${sy} L ${mx} ${ey} L ${ex} ${ey}`;
           } else if (c.style === 'STRAIGHT') {
             d = `M ${sx} ${sy} L ${ex} ${ey}`;
+          } else if (c.style === 'CYCLICAL') {
+            const dx = ex - sx;
+            const dy = ey - sy;
+            const arc = Math.max(40, Math.hypot(dx, dy) * 0.45);
+            const cx = (sx + ex) / 2 - (dy / Math.max(1, Math.hypot(dx, dy))) * arc;
+            const cy = (sy + ey) / 2 + (dx / Math.max(1, Math.hypot(dx, dy))) * arc;
+            d = `M ${sx} ${sy} Q ${cx} ${cy}, ${ex} ${ey}`;
+            mx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+            my = 0.25 * sy + 0.5 * cy + 0.25 * ey;
           } else if (c.style === 'SKETCH') {
             const dx = ex - sx;
             const dy = ey - sy;
@@ -749,8 +943,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           );
         })}
 
-        {/* Freehand Strokes */}
-        {strokes.map((s) => (
+        {/* Freehand Strokes (spatially culled) */}
+        {visibleStrokes.map((s) => (
           <path
             key={s.id}
             d={smoothStrokePath(s.points, pan, zoom)}
@@ -762,6 +956,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             strokeLinejoin="round"
           />
         ))}
+        {freehandLasso.length >= 2 && (
+          <path
+            d={smoothStrokePath(freehandLasso, pan, zoom)}
+            fill="rgba(40, 136, 250, 0.1)"
+            stroke="#2888FA"
+            strokeWidth={2}
+            strokeDasharray="5 5"
+          />
+        )}
         {activeStroke.length >= 2 && (
           <path
             d={smoothStrokePath(activeStroke, pan, zoom)}
@@ -801,8 +1004,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         )}
       </svg>
 
-      {/* Positioned Cards */}
-      {nodes.map((node) => {
+      {/* Positioned Cards (spatially virtualized to viewport for zero-lag at 15+ tabs) */}
+      {visibleNodes.map((node) => {
         const backlinksCount = nodeLinks.filter(
           (l) => l.sourceNodeId === node.id || l.targetNodeId === node.id
         ).length;
@@ -822,6 +1025,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             onSelect={(id, additive) => {
               onCanvasInteract?.();
               onSelectConnector(null);
+              if (toolMode === 'PAINT_FORMAT' && onPaintFormatTarget) {
+                onPaintFormatTarget(id);
+                return;
+              }
               if (additive) {
                 const next = new Set(selectedNodeIds);
                 if (next.has(id)) next.delete(id);
@@ -860,6 +1067,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 undoPushed: false,
               };
             }}
+            onRotateStartNode={(id, e) => {
+              const n = nodesMap.get(id);
+              if (!n) return;
+              const origins = new Map([[id, { x: n.x, y: n.y, w: n.width, h: n.height }]]);
+              interactionRef.current = {
+                type: 'ROTATE_NODE',
+                startX: e.clientX,
+                startY: e.clientY,
+                startPan: pan,
+                targetNodeId: id,
+                nodeOrigins: origins,
+                undoPushed: false,
+              };
+            }}
             onStartConnect={(fromId, fromPort, startWorld, e) => {
               interactionRef.current = {
                 type: 'CONNECT',
@@ -875,12 +1096,32 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             }}
             onOpenEditor={onOpenEditor}
             onOpenSubBoard={onOpenSubBoard}
+            onGridLayoutFrame={onGridLayoutFrame}
             onOpenPdfFullscreen={onOpenPdfFullscreen}
             onSpotlightToggle={onSpotlightToggle}
             onCopyText={onCopyText}
           />
         );
       })}
+
+      {/* Cursor Chat Bubble (Lucidchart '.' Shortcut Mode) */}
+      {toolMode === 'CURSOR_CHAT' && hoverWorld && (
+        <div
+          style={{
+            transform: `translate(${hoverWorld.x * zoom + pan.x + 14}px, ${hoverWorld.y * zoom + pan.y + 14}px)`,
+          }}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-0 left-0 z-50 rounded-full rounded-tl-none bg-[#2888FA] text-white px-3 py-1 shadow-xl flex items-center gap-1.5"
+        >
+          <input
+            autoFocus
+            value={cursorChatText}
+            onChange={(e) => setCursorChatText(e.target.value)}
+            placeholder="Say something nearby..."
+            className="bg-transparent text-xs placeholder:text-white/75 outline-none w-40"
+          />
+        </div>
+      )}
 
       {/* Laser Pointer SVG Overlay (local + remote) */}
       {(laserTrail.length >= 2 || remoteCursors.some((rc) => (rc.laserTrail?.length ?? 0) >= 2)) && (
@@ -1256,9 +1497,38 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* TEXT BOX SETTINGS */}
+                {/* TEXT BOX SETTINGS (Lucidchart image10.png style) */}
                 {singleSelected.type === 'TEXT' && onAdjustSelectedFontSize && onToggleSelectedBold && (
                   <>
+                    <GripVertical className="w-3.5 h-3.5 text-[#9CA3AF]" />
+                    <span className="px-1.5 py-0.5 font-bold border-b-2 border-[#282C33]">A</span>
+                    <ToolTooltip label="Font Family">
+                      <select
+                        value={singleSelected.fontFamily || 'Inter, sans-serif'}
+                        onChange={(e) =>
+                          onUpdateSingleNode?.({ ...singleSelected, fontFamily: e.target.value, updatedAt: Date.now() }, true)
+                        }
+                        className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                      >
+                        <option value="Inter, sans-serif" className="text-slate-900">Inter</option>
+                        <option value="Georgia, serif" className="text-slate-900">Georgia</option>
+                        <option value="'JetBrains Mono', monospace" className="text-slate-900">Mono</option>
+                        <option value="system-ui, sans-serif" className="text-slate-900">System</option>
+                      </select>
+                    </ToolTooltip>
+                    <ToolTooltip label="Font Size" shortcut="[ / ]">
+                      <select
+                        value={singleSelected.fontSize ?? 14}
+                        onChange={(e) =>
+                          onUpdateSingleNode?.({ ...singleSelected, fontSize: Number(e.target.value), updatedAt: Date.now() }, true)
+                        }
+                        className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                      >
+                        {[10, 12, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
+                          <option key={pt} value={pt} className="text-slate-900">{pt}pt</option>
+                        ))}
+                      </select>
+                    </ToolTooltip>
                     <ToolTooltip label="Smaller Text" shortcut="[">
                       <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                         A-
@@ -1279,32 +1549,58 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         B
                       </button>
                     </ToolTooltip>
+                    <ToolTooltip label="Text Alignment">
+                      <button
+                        onClick={() => {
+                          const order: Array<'left' | 'center' | 'right'> = ['left', 'center', 'right'];
+                          const next = order[(order.indexOf(singleSelected.textAlign || 'left') + 1) % order.length];
+                          onUpdateSingleNode?.({ ...singleSelected, textAlign: next, updatedAt: Date.now() }, true);
+                        }}
+                        className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                        aria-label="Text Alignment"
+                      >
+                        {singleSelected.textAlign === 'center' ? (
+                          <AlignCenter className="w-3.5 h-3.5" />
+                        ) : singleSelected.textAlign === 'right' ? (
+                          <AlignRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <AlignLeft className="w-3.5 h-3.5" />
+                        )}
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
-                {/* SHAPE SETTINGS */}
+                {/* SHAPE SETTINGS (Lucidchart image9.png style) */}
                 {singleSelected.type === 'SHAPE' && (
                   <>
                     <div className="relative">
-                      <ToolTooltip label="Switch Shape" shortcut="S" disabled={showShapePicker}>
+                      <ToolTooltip label="Swap Shape" shortcut="S" disabled={showShapePicker}>
                         <button
                           onClick={() => {
                             setShowShapePicker((v) => !v);
                             setShowSelectionColors(false);
+                            setShowBorderMenu(false);
                           }}
                           className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium"
                         >
-                          Shape ▾
+                          Shape ⇄
                         </button>
                       </ToolTooltip>
                       {showShapePicker && (
-                        <div className="absolute top-9 left-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-3 gap-1">
+                        <div className="absolute top-9 left-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-4 gap-1">
                           {([
                             ['RECTANGLE', '▭'],
                             ['ROUNDED_RECT', '▢'],
-                            ['DIAMOND', '◇'],
                             ['CIRCLE', '○'],
+                            ['DIAMOND', '◇'],
+                            ['TRIANGLE', '△'],
                             ['PILL', '⬭'],
+                            ['CLOUD', '☁'],
+                            ['STAR', '☆'],
+                            ['RIGHT_ARROW', '⇨'],
+                            ['PARALLELOGRAM', '▱'],
+                            ['HEXAGON', '⬡'],
                             ['DATABASE', '⛁'],
                           ] as [ShapeKind, string][]).map(([sk, glyph]) => (
                             <button
@@ -1325,20 +1621,63 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         </div>
                       )}
                     </div>
+                    <div className="relative">
+                      <ToolTooltip label="Border Line Style" disabled={showBorderMenu}>
+                        <button
+                          onClick={() => {
+                            setShowBorderMenu((v) => !v);
+                            setShowShapePicker(false);
+                            setShowSelectionColors(false);
+                          }}
+                          className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold"
+                        >
+                          ○
+                        </button>
+                      </ToolTooltip>
+                      {showBorderMenu && (
+                        <div className="absolute top-9 left-0 z-50 w-32 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-1.5 space-y-0.5 text-xs">
+                          {(['solid', 'dashed', 'dotted', 'none'] as const).map((bs) => (
+                            <button
+                              key={bs}
+                              onClick={() => {
+                                onUpdateSingleNode?.({ ...singleSelected, borderStyle: bs, updatedAt: Date.now() }, true);
+                                setShowBorderMenu(false);
+                              }}
+                              className={`w-full px-2 py-1 rounded text-left capitalize hover:bg-[#FAFBFC] ${
+                                (singleSelected.borderStyle || 'solid') === bs ? 'font-bold text-[#2888FA]' : ''
+                              }`}
+                            >
+                              {bs}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     {onAdjustSelectedFontSize && (
                       <>
-                        <ToolTooltip label="Smaller Label" shortcut="[">
+                        <ToolTooltip label="Smaller Text" shortcut="[">
                           <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                             A-
                           </button>
                         </ToolTooltip>
-                        <ToolTooltip label="Larger Label" shortcut="]">
+                        <ToolTooltip label="Larger Text" shortcut="]">
                           <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                             A+
                           </button>
                         </ToolTooltip>
                       </>
                     )}
+                    <ToolTooltip label={singleSelected.locked ? 'Unlock Shape' : 'Lock Shape'}>
+                      <button
+                        onClick={() =>
+                          onUpdateSingleNode?.({ ...singleSelected, locked: !singleSelected.locked, updatedAt: Date.now() }, true)
+                        }
+                        className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${singleSelected.locked ? 'text-[#FA7811]' : ''}`}
+                        aria-label="Lock"
+                      >
+                        {singleSelected.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
@@ -1525,7 +1864,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             }}
             className="absolute z-40 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] px-2 py-1 shadow-2xl flex items-center gap-1 text-xs"
           >
-            {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+            {(['STRAIGHT', 'ORTHOGONAL', 'BEZIER', 'CYCLICAL', 'SKETCH'] as ConnectorStyle[]).map((st) => (
               <ToolTooltip key={st} label="Line Shape" shortcut="A">
                 <button
                   onClick={() => onUpdateConnector?.({ ...conn, style: st })}

@@ -34,8 +34,18 @@ export interface GoogleUserProfile {
 export interface DriveBoardFileSummary {
   id: string;
   name: string;
+  mimeType?: string;
   modifiedTime: string;
   size?: string;
+  parents?: string[];
+  webViewLink?: string;
+}
+
+export interface DriveFolderItem {
+  id: string;
+  name: string;
+  modifiedTime: string;
+  parents?: string[];
 }
 
 export interface DriveBoardPayload {
@@ -311,7 +321,7 @@ export async function listDriveBoards(accessToken: string): Promise<DriveBoardFi
   const folderId = await ensureAtlasBoardFolder(accessToken);
   const query = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
   const res = await driveFetch(
-    `/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,modifiedTime,size)&pageSize=50`,
+    `/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,size,parents,webViewLink)&pageSize=100`,
     accessToken,
   );
   if (!res.ok) {
@@ -319,6 +329,81 @@ export async function listDriveBoards(accessToken: string): Promise<DriveBoardFi
   }
   const json = (await res.json()) as { files?: DriveBoardFileSummary[] };
   return (json.files || []).filter((f) => f.name.endsWith('.atlas.json'));
+}
+
+export async function listDriveFolderContents(
+  accessToken: string,
+  parentFolderId?: string,
+): Promise<{ rootFolderId: string; currentFolderId: string; folders: DriveFolderItem[]; files: DriveBoardFileSummary[] }> {
+  const rootFolderId = await ensureAtlasBoardFolder(accessToken);
+  const currentFolderId = parentFolderId || rootFolderId;
+  const query = encodeURIComponent(`'${currentFolderId}' in parents and trashed=false`);
+  const res = await driveFetch(
+    `/drive/v3/files?q=${query}&orderBy=folder,modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,size,parents,webViewLink)&pageSize=200`,
+    accessToken,
+  );
+  if (!res.ok) {
+    throw new Error(`Failed to list Google Drive folder (${res.status}).`);
+  }
+  const json = (await res.json()) as { files?: DriveBoardFileSummary[] };
+  const all = json.files || [];
+  return {
+    rootFolderId,
+    currentFolderId,
+    folders: all
+      .filter((f) => f.mimeType === 'application/vnd.google-apps.folder')
+      .map((f) => ({ id: f.id, name: f.name, modifiedTime: f.modifiedTime, parents: f.parents })),
+    files: all.filter((f) => f.mimeType !== 'application/vnd.google-apps.folder'),
+  };
+}
+
+export async function createDriveFolder(
+  accessToken: string,
+  name: string,
+  parentFolderId?: string,
+): Promise<DriveFolderItem> {
+  const parent = parentFolderId || (await ensureAtlasBoardFolder(accessToken));
+  const res = await driveFetch('/drive/v3/files?fields=id,name,modifiedTime,parents', accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      name: name.trim() || 'New Folder',
+      mimeType: 'application/vnd.google-apps.folder',
+      parents: [parent],
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Could not create Drive folder (${res.status}).`);
+  }
+  return (await res.json()) as DriveFolderItem;
+}
+
+export async function renameDriveItem(accessToken: string, fileId: string, newName: string): Promise<void> {
+  const res = await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}?fields=id,name`, accessToken, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name: newName.trim() }),
+  });
+  if (!res.ok) {
+    throw new Error(`Could not rename Drive item (${res.status}).`);
+  }
+}
+
+export async function moveDriveItem(
+  accessToken: string,
+  fileId: string,
+  targetFolderId: string,
+  currentParentIds?: string[],
+): Promise<void> {
+  const removeParents = (currentParentIds || []).filter((p) => p !== targetFolderId).join(',');
+  const params = new URLSearchParams({ addParents: targetFolderId, fields: 'id,parents' });
+  if (removeParents) params.set('removeParents', removeParents);
+  const res = await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}?${params.toString()}`, accessToken, {
+    method: 'PATCH',
+  });
+  if (!res.ok) {
+    throw new Error(`Could not move Drive item (${res.status}).`);
+  }
 }
 
 export async function loadBoardFromDrive(accessToken: string, fileId: string): Promise<DriveBoardPayload> {
@@ -335,7 +420,8 @@ export async function saveBoardToDrive(
   accessToken: string,
   payload: Omit<DriveBoardPayload, 'format' | 'syncedAt'>,
 ): Promise<{ fileId: string; syncedAt: number }> {
-  const folderId = await ensureAtlasBoardFolder(accessToken);
+  const rootFolderId = await ensureAtlasBoardFolder(accessToken);
+  const targetFolderId = payload.board.driveFolderId || rootFolderId;
   const syncedAt = Date.now();
   const bodyObj: DriveBoardPayload = {
     format: 'atlasboard-drive-v1',
@@ -356,7 +442,7 @@ export async function saveBoardToDrive(
     },
   };
   if (!existingFileId) {
-    metadata.parents = [folderId];
+    metadata.parents = [targetFolderId];
   }
 
   const multipartBody =

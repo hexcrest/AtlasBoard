@@ -86,6 +86,17 @@ import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { ConnectorLineShapeIcon } from './components/ConnectorLineShapeIcon';
 import { ToolTooltip } from './components/ToolTooltip';
 import { SHORTCUT_GROUPS, isEditableTarget } from './utils/shortcuts';
+import {
+  LUCID_CONTAINER_ITEMS,
+  LucidFrameMenu,
+  LucidImageToolsDrawer,
+  LucidLineMenu,
+  LucidPenDrawer,
+  LucidSelectMenu,
+  LucidShapesDrawer,
+  LucidStickyDrawer,
+} from './components/LucidToolDrawers';
+import { DriveManagerModal } from './components/DriveManagerModal';
 import { dbStore } from './storage/indexedDb';
 import {
   clearSession,
@@ -181,16 +192,30 @@ export function App() {
   const [gridStyle, setGridStyle] = useState<GridStyle>('SQUARE');
   const [snapToGrid, setSnapToGrid] = useState(true);
   const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('BEZIER');
-  const [penColor, setPenColor] = useState('#FA7811');
+  const [penColor, setPenColor] = useState('#1F2937');
+  const [penWidth, setPenWidth] = useState(4);
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
   const [selectedConnectorId, setSelectedConnectorId] = useState<string | null>(null);
   const [spotlightNodeId, setSpotlightNodeId] = useState<string | null>(null);
   const [isSpacePressed, setIsSpacePressed] = useState(false);
   const [showShapeDrawer, setShowShapeDrawer] = useState(false);
+  const [showSelectMenu, setShowSelectMenu] = useState(false);
+  const [openDocTabIds, setOpenDocTabIds] = useState<string[]>([]);
+  const [showTabsOverflow, setShowTabsOverflow] = useState(false);
+
+  // Per-tab isolated canvas buffers + LRU cache for zero-lag switching across 15+ tabs
+  const [activeNodes, setActiveNodes] = useState<CanvasNode[]>([]);
+  const [activeConnectors, setActiveConnectors] = useState<BoardConnector[]>([]);
+  const [activeStrokes, setActiveStrokes] = useState<FreehandStroke[]>([]);
+  const tabCacheRef = useRef<Map<string, SnapshotPayload>>(new Map());
+  const paintFormatStyleRef = useRef<Partial<CanvasNode> | null>(null);
 
   // Google Drive & Online Real-Time Collaboration state
   const [driveConnected, setDriveConnected] = useState(() => Boolean(getValidDriveAccessToken()));
   const [driveSyncing, setDriveSyncing] = useState(false);
+  const [driveAutoSync, setDriveAutoSync] = useState(true);
+  const [driveDirtyTick, setDriveDirtyTick] = useState(0);
+  const [showDriveManager, setShowDriveManager] = useState(false);
   const [showBoardSettings, setShowBoardSettings] = useState(false);
   const [cloudSynced, setCloudSynced] = useState(false);
   const [boardComments, setBoardComments] = useState<CanvasComment[]>([]);
@@ -234,6 +259,7 @@ export function App() {
   const [pendingPlacement, setPendingPlacement] = useState<PendingPlacement | null>(null);
 
   const closeAllToolPopovers = useCallback(() => {
+    setShowSelectMenu(false);
     setShowStickyPopover(false);
     setShowShapeDrawer(false);
     setShowTextPopover(false);
@@ -243,6 +269,7 @@ export function App() {
     setShowPenPopover(false);
     setShowBurgerMenu(false);
     setShowFacilitationPopover(false);
+    setShowTabsOverflow(false);
   }, []);
 
   // Presentation mode
@@ -305,15 +332,17 @@ export function App() {
   // Bootstrap app
   useEffect(() => {
     (async () => {
-      const [user, savedTheme, savedGrid, savedSnap] = await Promise.all([
+      const [user, savedTheme, savedGrid, savedSnap, savedAutoSync] = await Promise.all([
         getActiveSessionUser(),
         dbStore.getPref<boolean>('darkTheme'),
         dbStore.getPref<GridStyle>('gridStyle'),
         dbStore.getPref<boolean>('snapToGrid'),
+        dbStore.getPref<boolean>('driveAutoSync'),
       ]);
       if (savedTheme !== undefined) setDarkTheme(savedTheme);
       if (savedGrid !== undefined) setGridStyle(savedGrid);
       if (savedSnap !== undefined) setSnapToGrid(savedSnap);
+      if (savedAutoSync !== undefined) setDriveAutoSync(savedAutoSync);
 
       const { bList } = await reloadWorkspaceData();
       setCurrentUser(user);
@@ -368,16 +397,95 @@ export function App() {
   }, [currentUser, allBoards]);
 
   const activeBoard = useMemo(() => allBoards.find((b) => b.id === activeBoardId) ?? null, [allBoards, activeBoardId]);
-  const boardNodes = useMemo(
-    () => allNodes.filter((n) => n.boardId === activeBoardId).sort((a, b) => a.zIndex - b.zIndex),
-    [allNodes, activeBoardId]
-  );
-  const boardConnectors = useMemo(() => allConnectors.filter((c) => c.boardId === activeBoardId), [allConnectors, activeBoardId]);
-  const boardStrokes = useMemo(() => allStrokes.filter((s) => s.boardId === activeBoardId), [allStrokes, activeBoardId]);
+  const boardNodes = activeNodes;
+  const boardConnectors = activeConnectors;
+  const boardStrokes = activeStrokes;
   const boardSnapshots = useMemo(
     () => allSnapshots.filter((s) => s.boardId === activeBoardId).sort((a, b) => b.createdAt - a.createdAt),
     [allSnapshots, activeBoardId]
   );
+
+  // Hydrate isolated active board slice + maintain 25-tab LRU cache for zero-lag switching across 15+ tabs
+  useEffect(() => {
+    if (!activeBoardId) {
+      setActiveNodes([]);
+      setActiveConnectors([]);
+      setActiveStrokes([]);
+      return;
+    }
+    setOpenDocTabIds((prev) => {
+      if (prev.includes(activeBoardId)) return prev;
+      return [...prev, activeBoardId].slice(-30);
+    });
+    const cached = tabCacheRef.current.get(activeBoardId);
+    if (cached) {
+      // Refresh LRU insertion order
+      tabCacheRef.current.delete(activeBoardId);
+      tabCacheRef.current.set(activeBoardId, cached);
+      setActiveNodes(cached.nodes);
+      setActiveConnectors(cached.connectors);
+      setActiveStrokes(cached.strokes);
+      return;
+    }
+    let cancelled = false;
+    void dbStore.getBoardContent(activeBoardId).then((res) => {
+      if (cancelled) return;
+      const sorted = [...res.nodes].sort((a, b) => a.zIndex - b.zIndex);
+      const payload: SnapshotPayload = { nodes: sorted, connectors: res.connectors, strokes: res.strokes };
+      tabCacheRef.current.set(activeBoardId, payload);
+      if (tabCacheRef.current.size > 25) {
+        const oldestKey = tabCacheRef.current.keys().next().value;
+        if (oldestKey) tabCacheRef.current.delete(oldestKey);
+      }
+      setActiveNodes(sorted);
+      setActiveConnectors(res.connectors);
+      setActiveStrokes(res.strokes);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBoardId]);
+
+  // Keep LRU tab cache in sync whenever active tab buffers change
+  useEffect(() => {
+    if (!activeBoardId) return;
+    tabCacheRef.current.set(activeBoardId, {
+      nodes: activeNodes,
+      connectors: activeConnectors,
+      strokes: activeStrokes,
+    });
+  }, [activeBoardId, activeNodes, activeConnectors, activeStrokes]);
+
+  // Debounced Google Drive Auto-Sync whenever active board is mutated
+  useEffect(() => {
+    if (!driveConnected || !driveAutoSync || !activeBoardId || driveDirtyTick === 0) return;
+    const b = allBoards.find((x) => x.id === activeBoardId);
+    if (!b) return;
+    const timer = window.setTimeout(() => {
+      const tok = getValidDriveAccessToken();
+      if (!tok) return;
+      setDriveSyncing(true);
+      void dbStore
+        .getPref<CanvasComment[]>(`comments_${b.id}`)
+        .then((cmts) =>
+          saveBoardToDrive(tok, {
+            board: b,
+            nodes: activeNodes,
+            connectors: activeConnectors,
+            strokes: activeStrokes,
+            comments: cmts || [],
+          }),
+        )
+        .then(async ({ fileId, syncedAt }) => {
+          const updated: Board = { ...b, driveFileId: fileId, updatedAt: syncedAt };
+          await dbStore.saveBoard(updated);
+          setAllBoards((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
+        })
+        .catch(() => {})
+        .finally(() => setDriveSyncing(false));
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [driveDirtyTick, driveConnected, driveAutoSync, activeBoardId, allBoards, activeNodes, activeConnectors, activeStrokes]);
 
   // Google Drive connect & sync helpers
   const syncSingleBoardToDrive = useCallback(
@@ -389,9 +497,12 @@ export function App() {
       }
       setDriveSyncing(true);
       try {
-        const bNodes = allNodes.filter((n) => n.boardId === targetBoard.id);
-        const bConns = allConnectors.filter((c) => c.boardId === targetBoard.id);
-        const bStrokes = allStrokes.filter((s) => s.boardId === targetBoard.id);
+        const bNodes =
+          targetBoard.id === activeBoardId ? activeNodes : allNodes.filter((n) => n.boardId === targetBoard.id);
+        const bConns =
+          targetBoard.id === activeBoardId ? activeConnectors : allConnectors.filter((c) => c.boardId === targetBoard.id);
+        const bStrokes =
+          targetBoard.id === activeBoardId ? activeStrokes : allStrokes.filter((s) => s.boardId === targetBoard.id);
         const bComments = (await dbStore.getPref<CanvasComment[]>(`comments_${targetBoard.id}`)) || [];
         const { fileId, syncedAt } = await saveBoardToDrive(tok, {
           board: targetBoard,
@@ -410,7 +521,7 @@ export function App() {
         setDriveSyncing(false);
       }
     },
-    [allNodes, allConnectors, allStrokes, showToast],
+    [activeBoardId, activeNodes, activeConnectors, activeStrokes, allNodes, allConnectors, allStrokes, showToast],
   );
 
   const syncAllFromGoogleDrive = useCallback(async () => {
@@ -623,10 +734,17 @@ export function App() {
 
   const applyBoardPayload = useCallback(async (boardId: string, payload: SnapshotPayload) => {
     await dbStore.replaceBoardContent(boardId, payload.nodes, payload.connectors, payload.strokes);
+    tabCacheRef.current.set(boardId, payload);
+    if (boardId === activeBoardId) {
+      setActiveNodes(payload.nodes);
+      setActiveConnectors(payload.connectors);
+      setActiveStrokes(payload.strokes);
+      setDriveDirtyTick((t) => t + 1);
+    }
     setAllNodes((prev) => [...prev.filter((n) => n.boardId !== boardId), ...payload.nodes]);
     setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== boardId), ...payload.connectors]);
     setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== boardId), ...payload.strokes]);
-  }, []);
+  }, [activeBoardId]);
 
   const handleUndo = useCallback(async () => {
     const stack = undoMapRef.current.get(activeBoardId);
@@ -700,7 +818,8 @@ export function App() {
       navigate({ view: 'document', documentId: b.id });
 
       if (options?.focusNodeId) {
-        const target = allNodes.find((n) => n.id === options.focusNodeId);
+        const res = tabCacheRef.current.get(b.id) ?? (await dbStore.getBoardContent(b.id));
+        const target = res.nodes.find((n) => n.id === options.focusNodeId) ?? allNodes.find((n) => n.id === options.focusNodeId);
         if (target) {
           setSelectedNodeIds(new Set([target.id]));
           setTimeout(() => focusOnNode(target, 1.0), 40);
@@ -873,13 +992,14 @@ export function App() {
         subBoardId: null,
         kanbanStatus: 'NONE',
         slideOrder: null,
-        zIndex: boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0) + 1,
+        zIndex: partial.type === 'FRAME' ? 0 : boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0) + 1,
         createdAt: now,
         updatedAt: now,
         ...partial,
       };
-      setAllNodes((prev) => [...prev, node]);
+      setActiveNodes((prev) => [...prev, node].sort((a, b) => a.zIndex - b.zIndex));
       setSelectedNodeIds(new Set([node.id]));
+      setDriveDirtyTick((t) => t + 1);
       await dbStore.saveNode(node);
       return node;
     },
@@ -1005,7 +1125,8 @@ export function App() {
   const handleDeleteSelected = useCallback(async () => {
     if (selectedConnectorId) {
       pushUndo();
-      setAllConnectors((prev) => prev.filter((c) => c.id !== selectedConnectorId));
+      setActiveConnectors((prev) => prev.filter((c) => c.id !== selectedConnectorId));
+      setDriveDirtyTick((t) => t + 1);
       await dbStore.deleteConnector(selectedConnectorId);
       setSelectedConnectorId(null);
       return;
@@ -1013,10 +1134,11 @@ export function App() {
     if (selectedNodeIds.size === 0) return;
     pushUndo();
     const ids = new Set(selectedNodeIds);
-    setAllNodes((prev) => prev.filter((n) => !ids.has(n.id)));
-    setAllConnectors((prev) => prev.filter((c) => !ids.has(c.fromNodeId) && !ids.has(c.toNodeId)));
+    setActiveNodes((prev) => prev.filter((n) => !ids.has(n.id)));
+    setActiveConnectors((prev) => prev.filter((c) => !ids.has(c.fromNodeId) && !ids.has(c.toNodeId)));
     setNodeLinks((prev) => prev.filter((l) => !ids.has(l.sourceNodeId) && !ids.has(l.targetNodeId)));
     setSelectedNodeIds(new Set());
+    setDriveDirtyTick((t) => t + 1);
     for (const id of ids) await dbStore.deleteNode(id);
   }, [selectedConnectorId, selectedNodeIds, pushUndo]);
 
@@ -1095,7 +1217,7 @@ export function App() {
   }, [pan, zoom, commitViewport]);
 
   const handleDuplicateSelected = useCallback(async () => {
-    const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
+    const sel = activeNodes.filter((n) => selectedNodeIds.has(n.id));
     if (!sel.length) return;
     pushUndo();
     const now = Date.now();
@@ -1108,13 +1230,14 @@ export function App() {
       createdAt: now,
       updatedAt: now,
     }));
-    setAllNodes((prev) => [...prev, ...copies]);
+    setActiveNodes((prev) => [...prev, ...copies]);
     setSelectedNodeIds(new Set(copies.map((c) => c.id)));
-    await Promise.all(copies.map((c) => dbStore.saveNode(c)));
-  }, [boardNodes, selectedNodeIds, pushUndo]);
+    setDriveDirtyTick((t) => t + 1);
+    await dbStore.saveNodesBatch(copies);
+  }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleAlignSelected = useCallback(async () => {
-    const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
+    const sel = activeNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
     if (sel.length < 2) return;
     pushUndo();
     const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
@@ -1125,49 +1248,118 @@ export function App() {
       return u;
     });
     const map = new Map(aligned.map((n) => [n.id, n]));
-    setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
-    await Promise.all(aligned.map((n) => dbStore.saveNode(n)));
-  }, [boardNodes, selectedNodeIds, pushUndo]);
+    setActiveNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
+    setDriveDirtyTick((t) => t + 1);
+    await dbStore.saveNodesBatch(aligned);
+  }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleAdjustSelectedFontSize = useCallback(
     async (delta: number) => {
       if (selectedNodeIds.size === 0) return;
       pushUndo();
-      const updated = boardNodes.map((n) =>
+      const updated = activeNodes.map((n) =>
         selectedNodeIds.has(n.id)
           ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
           : n,
       );
-      setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-      await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+      setActiveNodes(updated);
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
     },
-    [boardNodes, selectedNodeIds, activeBoardId, pushUndo],
+    [activeNodes, selectedNodeIds, pushUndo],
   );
 
   const handleToggleSelectedBold = useCallback(async () => {
     if (selectedNodeIds.size === 0) return;
     pushUndo();
-    const updated = boardNodes.map((n) =>
+    const updated = activeNodes.map((n) =>
       selectedNodeIds.has(n.id)
         ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
         : n,
     );
-    setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-    await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-  }, [boardNodes, selectedNodeIds, activeBoardId, pushUndo]);
+    setActiveNodes(updated);
+    setDriveDirtyTick((t) => t + 1);
+    await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
+  }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleNudgeSelected = useCallback(
     async (dx: number, dy: number) => {
       if (selectedNodeIds.size === 0) return;
       pushUndo();
-      const updated = boardNodes.map((n) =>
+      const updated = activeNodes.map((n) =>
         selectedNodeIds.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy, updatedAt: Date.now() } : n,
       );
-      setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-      await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+      setActiveNodes(updated);
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
       broadcastCurrentBoard(updated);
     },
-    [boardNodes, selectedNodeIds, activeBoardId, pushUndo, broadcastCurrentBoard],
+    [activeNodes, selectedNodeIds, pushUndo, broadcastCurrentBoard],
+  );
+
+  const handleGridLayoutFrame = useCallback(
+    async (frameNode: CanvasNode) => {
+      const inside = activeNodes.filter(
+        (n) =>
+          n.id !== frameNode.id &&
+          n.x + n.width / 2 >= frameNode.x &&
+          n.x + n.width / 2 <= frameNode.x + frameNode.width &&
+          n.y + n.height / 2 >= frameNode.y &&
+          n.y + n.height / 2 <= frameNode.y + frameNode.height,
+      );
+      if (inside.length === 0) {
+        showToast('Place cards inside frame to apply Grid layout');
+        return;
+      }
+      pushUndo();
+      const cols = Math.max(1, Math.min(4, Math.ceil(Math.sqrt(inside.length))));
+      const pad = 20;
+      const gap = 16;
+      const cellW = Math.max(140, Math.floor((frameNode.width - pad * 2 - gap * (cols - 1)) / cols));
+      let curY = frameNode.y + pad;
+      let maxRowH = 0;
+      const arranged: CanvasNode[] = [];
+      inside.forEach((n, idx) => {
+        const col = idx % cols;
+        if (idx > 0 && col === 0) {
+          curY += maxRowH + gap;
+          maxRowH = 0;
+        }
+        const nx = frameNode.x + pad + col * (cellW + gap);
+        maxRowH = Math.max(maxRowH, n.height);
+        arranged.push({ ...n, x: nx, y: curY, updatedAt: Date.now() });
+      });
+      const map = new Map(arranged.map((n) => [n.id, n]));
+      const next = activeNodes.map((n) => map.get(n.id) ?? n);
+      setActiveNodes(next);
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNodesBatch(arranged);
+      showToast(`Arranged ${arranged.length} item(s) in grid`);
+    },
+    [activeNodes, pushUndo, showToast],
+  );
+
+  const handlePaintFormatTarget = useCallback(
+    async (targetNodeId: string) => {
+      const style = paintFormatStyleRef.current;
+      if (!style) return;
+      const target = activeNodes.find((n) => n.id === targetNodeId);
+      if (!target) return;
+      pushUndo();
+      const updated = {
+        ...target,
+        ...style,
+        updatedAt: Date.now(),
+      };
+      const next = activeNodes.map((n) => (n.id === targetNodeId ? updated : n));
+      setActiveNodes(next);
+      setSelectedNodeIds(new Set([targetNodeId]));
+      setToolMode('SELECT');
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNode(updated);
+      showToast('Applied copied formatting');
+    },
+    [activeNodes, pushUndo, showToast],
   );
 
   const handleOpenSubBoard = useCallback(
@@ -1194,7 +1386,7 @@ export function App() {
       await dbStore.saveBoard(sub);
       await dbStore.saveNode(updatedFrame);
       setAllBoards((prev) => [...prev, sub]);
-      setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
+      setActiveNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
       setActiveBoardId(sub.id);
       setPan({ x: 0, y: 0 });
       setZoom(1);
@@ -1305,6 +1497,7 @@ export function App() {
           showSnapshots ||
           showExport ||
           showBoardSettings ||
+          showDriveManager ||
           fullscreenPdfNodeId ||
           showShareDialog ||
           showHelpModal ||
@@ -1318,6 +1511,7 @@ export function App() {
         if (pendingPlacement) setPendingPlacement(null);
         else if (presentationActive) setPresentationActive(false);
         else if (showHelpModal) setShowHelpModal(false);
+        else if (showDriveManager) setShowDriveManager(false);
         else if (showSearch) setShowSearch(false);
         else if (showTemplates) setShowTemplates(false);
         else if (showSnapshots) setShowSnapshots(false);
@@ -1329,6 +1523,7 @@ export function App() {
         else if (editingNodeId) setEditingNodeId(null);
         else if (showBoardNotes) setShowBoardNotes(false);
         else if (
+          showSelectMenu ||
           showStickyPopover ||
           showShapeDrawer ||
           showTextPopover ||
@@ -1337,7 +1532,8 @@ export function App() {
           showMediaPopover ||
           showPenPopover ||
           showBurgerMenu ||
-          showFacilitationPopover
+          showFacilitationPopover ||
+          showTabsOverflow
         ) {
           closeAllToolPopovers();
         } else if (toolMode !== 'SELECT') {
@@ -1432,10 +1628,16 @@ export function App() {
               updatedAt: now,
             }));
             copiedNodesRef.current = pasted;
-            setAllNodes((prev) => [...prev, ...pasted]);
+            setActiveNodes((prev) => [...prev, ...pasted]);
             setSelectedNodeIds(new Set(pasted.map((p) => p.id)));
-            void Promise.all(pasted.map((p) => dbStore.saveNode(p)));
+            setDriveDirtyTick((t) => t + 1);
+            void dbStore.saveNodesBatch(pasted);
           }
+        } else if (e.altKey && key === 's') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setPendingPlacement(null);
+          setToolMode('FREEHAND_SELECT');
         } else if (key === 'b') {
           if (selectedNodeIds.size > 0) {
             e.preventDefault();
@@ -1740,9 +1942,11 @@ export function App() {
             type: 'SHAPE',
             title: 'Process',
             shapeKind: 'RECTANGLE',
+            fillHex: '#FFFFFF',
+            borderColorHex: '#334155',
             colorHex: '#2888FA',
             width: 175,
-            height: 85,
+            height: 88,
           },
         });
       } else if (key === 'd') {
@@ -1754,9 +1958,11 @@ export function App() {
             type: 'SHAPE',
             title: 'Decision',
             shapeKind: 'DIAMOND',
+            fillHex: '#FFFFFF',
+            borderColorHex: '#334155',
             colorHex: '#2888FA',
-            width: 160,
-            height: 115,
+            width: 140,
+            height: 140,
           },
         });
       } else if (key === 'o') {
@@ -1768,26 +1974,49 @@ export function App() {
             type: 'SHAPE',
             title: 'Circle',
             shapeKind: 'CIRCLE',
+            fillHex: '#FFFFFF',
+            borderColorHex: '#334155',
             colorHex: '#2888FA',
-            width: 175,
-            height: 85,
+            width: 120,
+            height: 120,
           },
         });
       } else if (key === 't') {
         e.preventDefault();
         closeAllToolPopovers();
         setPendingPlacement({
-          label: 'Heading',
+          label: 'Text Box',
           partial: {
             type: 'TEXT',
-            title: 'Heading',
+            title: 'Type something',
             colorHex: '#282C33',
-            fontSize: 28,
-            fontWeight: 'bold',
-            width: 300,
-            height: 68,
+            fontSize: 14,
+            fontWeight: 'normal',
+            fontFamily: 'Inter, sans-serif',
+            width: 220,
+            height: 46,
           },
         });
+      } else if (key === 'h') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('PAN');
+      } else if (key === 'x') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('EXPAND');
+      } else if (key === 'z') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode((cur) => (cur === 'LASER' ? 'SELECT' : 'LASER'));
+      } else if (e.key === '.') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode((cur) => (cur === 'CURSOR_CHAT' ? 'SELECT' : 'CURSOR_CHAT'));
       } else if (key === 'a') {
         e.preventDefault();
         const next = !showConnectorPopover;
@@ -1797,15 +2026,16 @@ export function App() {
         e.preventDefault();
         closeAllToolPopovers();
         setPendingPlacement({
-          label: 'Section Frame (16:9)',
+          label: 'Frame 1',
           partial: {
             type: 'FRAME',
-            title: 'Section Frame (16:9)',
-            content: 'Double-click to open nested board',
+            title: 'Frame 1',
+            containerKind: 'FRAME',
+            content: 'Double-click to open nested sub-board',
             shapeKind: 'FRAME',
-            colorHex: '#2888FA',
-            width: 420,
-            height: 240,
+            colorHex: '#18191D',
+            width: 460,
+            height: 320,
           },
         });
       } else if (key === 'i') {
@@ -1916,11 +2146,13 @@ export function App() {
     showSnapshots,
     showExport,
     showBoardSettings,
+    showDriveManager,
     fullscreenPdfNodeId,
     showShareDialog,
     showHelpModal,
     linkPickerNodeId,
     showBoardNotes,
+    showSelectMenu,
     showStickyPopover,
     showShapeDrawer,
     showTextPopover,
@@ -1930,6 +2162,7 @@ export function App() {
     showPenPopover,
     showBurgerMenu,
     showFacilitationPopover,
+    showTabsOverflow,
     toolMode,
     presentationActive,
     pendingPlacement,
@@ -1972,6 +2205,62 @@ export function App() {
     fitToScreen,
     showToast,
   ]);
+
+  const driveManagerModalElement = showDriveManager ? (
+    <DriveManagerModal
+      driveConnected={driveConnected}
+      autoSyncEnabled={driveAutoSync}
+      activeBoard={activeBoard}
+      onToggleAutoSync={() => {
+        setDriveAutoSync((v) => {
+          const next = !v;
+          void dbStore.setPref('driveAutoSync', next);
+          showToast(next ? 'Google Drive Auto-Sync enabled' : 'Google Drive Auto-Sync paused');
+          return next;
+        });
+      }}
+      onConnectDrive={handleConnectGoogleDrive}
+      onSyncAllToDrive={async () => {
+        const tok = getValidDriveAccessToken();
+        if (!tok) return;
+        setDriveSyncing(true);
+        try {
+          if (activeBoard) await syncSingleBoardToDrive(activeBoard, true);
+          await syncAllFromGoogleDrive();
+        } finally {
+          setDriveSyncing(false);
+        }
+      }}
+      onImportDriveFile={async (fileId) => {
+        const tok = getValidDriveAccessToken();
+        if (!tok || !currentUser) return;
+        try {
+          const payload = await loadBoardFromDrive(tok, fileId);
+          const imported: Board = {
+            ...payload.board,
+            ownerId: currentUser.id,
+            driveFileId: fileId,
+          };
+          await dbStore.saveBoard(imported);
+          await dbStore.replaceBoardContent(imported.id, payload.nodes || [], payload.connectors || [], payload.strokes || []);
+          await reloadWorkspaceData();
+          setShowDriveManager(false);
+          await openDocument(imported.id);
+          showToast(`Opened "${imported.title}" from Drive`);
+        } catch (err) {
+          showToast((err as Error).message);
+        }
+      }}
+      onSelectBoardFolderForSync={async (driveFolderId) => {
+        if (!activeBoard) return;
+        const updated = { ...activeBoard, driveFolderId, updatedAt: Date.now() };
+        await dbStore.saveBoard(updated);
+        setAllBoards((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+        await syncSingleBoardToDrive(updated, false);
+      }}
+      onClose={() => setShowDriveManager(false)}
+    />
+  ) : null;
 
   if (!ready) {
     return (
@@ -2046,6 +2335,7 @@ export function App() {
           driveSyncing={driveSyncing}
           onSyncGoogleDrive={() => void syncAllFromGoogleDrive()}
           onConnectGoogleDrive={() => void handleConnectGoogleDrive()}
+          onOpenDriveManager={() => setShowDriveManager(true)}
           onOpenCloudSettings={() => setShowBoardSettings(true)}
           onOpenBoardSettings={() => setShowBoardSettings(true)}
           onSelectFolder={(folderId) => navigate({ view: 'home', folderId })}
@@ -2182,6 +2472,7 @@ export function App() {
             onClose={() => setShowBoardSettings(false)}
           />
         )}
+        {driveManagerModalElement}
       </>
     );
   }
@@ -2222,7 +2513,7 @@ export function App() {
 
       {/* Top Lucidchart + Miro Collaboration Editor Header + Formatting Bar */}
       {!presentationActive && (
-        <header className={`relative z-50 border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+        <header className={`relative z-[60] border-b shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
           {/* Top Document Bar */}
           <div className="h-12 px-3 flex items-center justify-between gap-2 border-b border-slate-500/15">
             <div className="flex items-center gap-2 min-w-0">
@@ -2230,6 +2521,7 @@ export function App() {
                 <button
                   onClick={() => {
                     void commitViewport();
+                    void reloadWorkspaceData();
                     navigate({ view: 'home', folderId: 'recent' });
                   }}
                   className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center gap-1.5 text-xs font-semibold"
@@ -2365,6 +2657,7 @@ export function App() {
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
+                        void reloadWorkspaceData();
                         navigate({ view: 'home', folderId: 'recent' });
                       }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
@@ -2376,21 +2669,99 @@ export function App() {
                 )}
               </div>
 
-              {/* Silent Google Drive Sync Indicator (only when signed in via Google Drive) */}
-              {driveConnected && (
-                <ToolTooltip label="Save to Google Drive AtlasBoard/" shortcut="Ctrl+S" position="bottom">
-                  <button
-                    onClick={() => {
-                      if (activeBoard) void syncSingleBoardToDrive(activeBoard);
-                    }}
-                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
-                  >
-                    <Cloud className={`w-4 h-4 text-[#2888FA] ${driveSyncing ? 'animate-pulse' : ''}`} />
-                    <span className="hidden lg:inline">
-                      {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : 'Save to Drive'}
-                    </span>
-                  </button>
-                </ToolTooltip>
+              {/* Google Drive Auto-Sync & Folder Manager Pill */}
+              <ToolTooltip
+                label={driveConnected ? 'Manage Google Drive Folders & Auto-Sync' : 'Connect Google Drive Sync'}
+                shortcut="Ctrl+S"
+                position="bottom"
+              >
+                <button
+                  onClick={() => setShowDriveManager(true)}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                    driveConnected
+                      ? 'border-emerald-200 bg-emerald-50/70 text-emerald-700 hover:bg-emerald-100/70'
+                      : 'border-[#DFE3E8] hover:bg-slate-500/10'
+                  }`}
+                >
+                  <Cloud className={`w-3.5 h-3.5 text-[#2888FA] ${driveSyncing ? 'animate-pulse' : ''}`} />
+                  <span className="hidden lg:inline">
+                    {!driveConnected
+                      ? 'Drive'
+                      : driveSyncing
+                        ? 'Syncing...'
+                        : driveAutoSync
+                          ? 'Auto-Synced'
+                          : 'Drive Manager'}
+                  </span>
+                </button>
+              </ToolTooltip>
+
+              {/* Multi-Tab Switcher (handles 15+ open tabs smoothly without lag) */}
+              {openDocTabIds.length > 1 && (
+                <div className="relative">
+                  <ToolTooltip label="Switch Open Tabs (15+ supported)" position="bottom" disabled={showTabsOverflow}>
+                    <button
+                      onClick={() => {
+                        const next = !showTabsOverflow;
+                        closeAllToolPopovers();
+                        setShowTabsOverflow(next);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] text-[11px] font-semibold flex items-center gap-1"
+                    >
+                      <span>{openDocTabIds.length} Tabs</span>
+                    </button>
+                  </ToolTooltip>
+                  {showTabsOverflow && (
+                    <div
+                      onPointerDown={(e) => e.stopPropagation()}
+                      className="absolute left-0 mt-1.5 w-64 max-h-80 overflow-y-auto rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-1.5 z-50 text-xs space-y-0.5"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                        Open Tabs ({openDocTabIds.length})
+                      </div>
+                      {openDocTabIds.map((tid) => {
+                        const tb = allBoards.find((b) => b.id === tid);
+                        if (!tb) return null;
+                        const active = tid === activeBoardId;
+                        return (
+                          <div
+                            key={tid}
+                            className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 ${
+                              active ? 'bg-[#FFF7ED] text-[#AB4200] font-bold' : 'hover:bg-[#FAFBFC]'
+                            }`}
+                          >
+                            <button
+                              onClick={() => {
+                                setShowTabsOverflow(false);
+                                void openDocument(tid);
+                              }}
+                              className="flex-1 text-left truncate"
+                            >
+                              {tb.title}
+                            </button>
+                            {openDocTabIds.length > 1 && (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const nextTabs = openDocTabIds.filter((x) => x !== tid);
+                                  setOpenDocTabIds(nextTabs);
+                                  tabCacheRef.current.delete(tid);
+                                  if (active && nextTabs.length > 0) {
+                                    void openDocument(nextTabs[nextTabs.length - 1]);
+                                  }
+                                }}
+                                className="p-0.5 rounded hover:bg-black/10 text-[#6B7280]"
+                                title="Close tab"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
 
@@ -2607,7 +2978,7 @@ export function App() {
       <div className="flex-1 min-h-0 flex relative">
         {/* Left Vertical Tool Rail + Selector Popovers (Auto-Hide on Selection) */}
         {!presentationActive && (
-          <div className="flex h-full shrink-0 z-40">
+          <div className="flex h-full shrink-0 z-50">
             <div className={`w-12 border-r py-2 flex flex-col items-center gap-1 relative ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
               <ToolTooltip label="Search Board" shortcut="Ctrl+F /" position="right">
                 <button
@@ -2624,69 +2995,175 @@ export function App() {
 
               <hr className="w-7 border-slate-500/20 my-0.5" />
 
-              {/* Select / Move */}
-              <ToolTooltip label="Left-Click Move · Right-Click Select" shortcut="V" position="right">
-                <button
-                  onClick={() => {
-                    closeAllToolPopovers();
-                    setPendingPlacement(null);
-                    setToolMode('SELECT');
-                  }}
-                  aria-label="Left-Click Drag: Move Board · Right-Click: Select"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    toolMode === 'SELECT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <MousePointer2 className="w-4 h-4" />
-                </button>
-              </ToolTooltip>
-
-              {/* Sticky Note Selector */}
-              <ToolTooltip label="Sticky Notes Selector" shortcut="N / Shift+N" position="right" disabled={showStickyPopover}>
-                <button
-                  onClick={() => {
-                    const next = !showStickyPopover;
-                    closeAllToolPopovers();
-                    setShowStickyPopover(next);
-                  }}
-                  aria-label="Sticky Notes Selector"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <StickyNote className="w-4 h-4" />
-                </button>
-              </ToolTooltip>
-
-              {/* Shapes Selector */}
-              <ToolTooltip label="Shapes Selector" shortcut="S" position="right" disabled={showShapeDrawer}>
-                <button
-                  onClick={() => {
-                    const next = !showShapeDrawer;
-                    closeAllToolPopovers();
-                    setShowShapeDrawer(next);
-                  }}
-                  aria-label="Shapes Selector"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <LayoutGrid className="w-4 h-4" />
-                </button>
-              </ToolTooltip>
-
-              {/* Text Selector (does NOT insert automatically; opens preset selector) */}
+              {/* Select Tool + Lucidchart Flyout Menu (image5.png) */}
               <div className="relative">
-                <ToolTooltip label="Text Style Selector" shortcut="T / Shift+T" position="right" disabled={showTextPopover}>
+                <ToolTooltip label="Select / Pan / Expand / Laser" shortcut="V / H / X" position="right" disabled={showSelectMenu}>
                   <button
                     onClick={() => {
-                      const next = !showTextPopover;
+                      const next = !showSelectMenu;
                       closeAllToolPopovers();
-                      setShowTextPopover(next);
+                      setShowSelectMenu(next);
+                    }}
+                    aria-label="Select Tool Menu (V)"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showSelectMenu ||
+                      ['SELECT', 'PAN', 'EXPAND', 'LASER', 'CURSOR_CHAT', 'FREEHAND_SELECT', 'PAINT_FORMAT'].includes(toolMode)
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <MousePointer2 className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
+                {showSelectMenu && (
+                  <LucidSelectMenu
+                    toolMode={toolMode}
+                    canPaintFormat={selectedNodeIds.size === 1}
+                    onSelectMode={(mode) => {
+                      setPendingPlacement(null);
+                      setToolMode(mode);
+                    }}
+                    onStartPaintFormat={() => {
+                      const src = activeNodes.find((n) => selectedNodeIds.has(n.id));
+                      if (!src) return;
+                      paintFormatStyleRef.current = {
+                        colorHex: src.colorHex,
+                        fillHex: src.fillHex,
+                        stickyFillHex: src.stickyFillHex,
+                        borderColorHex: src.borderColorHex,
+                        borderStyle: src.borderStyle,
+                        fontSize: src.fontSize,
+                        fontWeight: src.fontWeight,
+                        fontFamily: src.fontFamily,
+                      };
+                      setToolMode('PAINT_FORMAT');
+                      showToast('Click any shape or card to apply copied style');
+                    }}
+                    onClose={() => setShowSelectMenu(false)}
+                  />
+                )}
+              </div>
+
+              {/* Sticky Notes Curved Fan Drawer (image2.png) */}
+              <div className="relative">
+                <ToolTooltip label="Sticky Notes Selector" shortcut="N / Shift+N" position="right" disabled={showStickyPopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showStickyPopover;
+                      closeAllToolPopovers();
+                      setShowStickyPopover(next);
+                    }}
+                    aria-label="Sticky Notes Selector"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <StickyNote className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
+                {showStickyPopover && (
+                  <LucidStickyDrawer
+                    onArmSticky={(hex, text) => {
+                      closeAllToolPopovers();
+                      setPendingPlacement({
+                        label: 'Sticky Note',
+                        partial: {
+                          type: 'NOTE',
+                          title: text || 'Sticky Note',
+                          content: text || 'Double-click to edit sticky note',
+                          colorHex: hex,
+                          stickyFillHex: hex,
+                          width: 210,
+                          height: 210,
+                        },
+                      });
+                    }}
+                    onArmBulkStickies={(lines, hex) => {
+                      closeAllToolPopovers();
+                      setPendingPlacement({
+                        label: `${lines.length} Sticky Notes`,
+                        bulkLines: lines,
+                        partial: {
+                          type: 'NOTE',
+                          title: lines[0] || 'Sticky Note',
+                          content: lines[0] || '',
+                          colorHex: hex,
+                          stickyFillHex: hex,
+                          width: 210,
+                          height: 210,
+                        },
+                      });
+                    }}
+                    onClose={() => setShowStickyPopover(false)}
+                  />
+                )}
+              </div>
+
+              {/* Shapes 4x4 Lucidchart Drawer (image4.png) */}
+              <div className="relative">
+                <ToolTooltip label="Shapes Selector" shortcut="S" position="right" disabled={showShapeDrawer}>
+                  <button
+                    onClick={() => {
+                      const next = !showShapeDrawer;
+                      closeAllToolPopovers();
+                      setShowShapeDrawer(next);
+                    }}
+                    aria-label="Shapes Selector"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <LayoutGrid className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
+                {showShapeDrawer && (
+                  <LucidShapesDrawer
+                    onArmShape={(kind, label) => {
+                      closeAllToolPopovers();
+                      setPendingPlacement({
+                        label,
+                        partial: {
+                          type: 'SHAPE',
+                          title: label,
+                          shapeKind: kind,
+                          fillHex: '#FFFFFF',
+                          borderColorHex: '#334155',
+                          colorHex: '#2888FA',
+                          width: kind === 'DIAMOND' ? 140 : kind === 'CIRCLE' ? 120 : 175,
+                          height: kind === 'DIAMOND' ? 140 : kind === 'CIRCLE' ? 120 : 88,
+                        },
+                      });
+                    }}
+                    onClose={() => setShowShapeDrawer(false)}
+                  />
+                )}
+              </div>
+
+              {/* Text Tool (Lucidchart "Type something" click-to-place + Shift+T Presets) */}
+              <div className="relative">
+                <ToolTooltip label="Text Box (Type something)" shortcut="T / Shift+T" position="right" disabled={showTextPopover}>
+                  <button
+                    onClick={() => {
+                      closeAllToolPopovers();
+                      setPendingPlacement({
+                        label: 'Text Box',
+                        partial: {
+                          type: 'TEXT',
+                          title: 'Type something',
+                          colorHex: '#282C33',
+                          fontSize: 14,
+                          fontWeight: 'normal',
+                          fontFamily: 'Inter, sans-serif',
+                          width: 220,
+                          height: 46,
+                        },
+                      });
                     }}
                     aria-label="Text Style Selector (T)"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                      showTextPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                      showTextPopover || pendingPlacement?.partial.type === 'TEXT'
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
                     }`}
                   >
                     <Type className="w-4 h-4" />
@@ -2698,14 +3175,14 @@ export function App() {
                     className="absolute left-12 top-0 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
                   >
                     <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
-                      <span>Text Selector</span>
+                      <span>Text Presets</span>
                       <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">Shift+T</kbd>
                     </div>
                     {[
-                      { label: 'Heading', fontSize: 28, weight: 'bold' as const, w: 300, h: 68, sample: 'Heading', shortcut: 'T' },
+                      { label: 'Heading', fontSize: 28, weight: 'bold' as const, w: 300, h: 68, sample: 'Heading' },
                       { label: 'Subheading', fontSize: 20, weight: 'bold' as const, w: 260, h: 58, sample: 'Subheading' },
-                      { label: 'Body Text', fontSize: 15, weight: 'normal' as const, w: 240, h: 54, sample: 'Body text' },
-                      { label: 'Caption Note', fontSize: 12, weight: 'normal' as const, w: 200, h: 48, sample: 'Caption note' },
+                      { label: 'Body Text', fontSize: 14, weight: 'normal' as const, w: 220, h: 46, sample: 'Type something', shortcut: 'T' },
+                      { label: 'Caption Note', fontSize: 12, weight: 'normal' as const, w: 200, h: 44, sample: 'Caption note' },
                     ].map((preset) => (
                       <button
                         key={preset.label}
@@ -2719,6 +3196,7 @@ export function App() {
                               colorHex: '#282C33',
                               fontSize: preset.fontSize,
                               fontWeight: preset.weight,
+                              fontFamily: 'Inter, sans-serif',
                               width: preset.w,
                               height: preset.h,
                             },
@@ -2730,7 +3208,7 @@ export function App() {
                           {preset.label}
                         </span>
                         <span className="flex items-center gap-1.5">
-                          <span className="text-[10px] text-[#6B7280]">{preset.fontSize}px</span>
+                          <span className="text-[10px] text-[#6B7280]">{preset.fontSize}pt</span>
                           {preset.shortcut && (
                             <kbd className="text-[10px] font-mono bg-[#F2F3F5] px-1.5 py-0.5 rounded">{preset.shortcut}</kbd>
                           )}
@@ -2741,9 +3219,9 @@ export function App() {
                 )}
               </div>
 
-              {/* Connector Line Shape Selector (SVG Shapes Instead of Names) */}
+              {/* Line & Divider Tool Menu (image6.png) */}
               <div className="relative">
-                <ToolTooltip label="Connector Line Shape" shortcut="A" position="right" disabled={showConnectorPopover}>
+                <ToolTooltip label="Line & Divider Selector" shortcut="A" position="right" disabled={showConnectorPopover}>
                   <button
                     onClick={() => {
                       const next = !showConnectorPopover;
@@ -2759,35 +3237,34 @@ export function App() {
                   </button>
                 </ToolTooltip>
                 {showConnectorPopover && (
-                  <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-2 gap-1.5"
-                  >
-                    {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
-                      <ToolTooltip key={st} label="Select line shape" shortcut="A">
-                        <button
-                          onClick={() => {
-                            setDefaultConnectorStyle(st);
-                            closeAllToolPopovers();
-                            showToast('Drag any card port to connect');
-                          }}
-                          className={`w-full py-2 px-2 rounded-lg flex items-center justify-center border ${
-                            defaultConnectorStyle === st
-                              ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]'
-                              : 'border-[#DFE3E8] hover:bg-[#FAFBFC] text-[#282C33]'
-                          }`}
-                        >
-                          <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
-                        </button>
-                      </ToolTooltip>
-                    ))}
-                  </div>
+                  <LucidLineMenu
+                    currentStyle={defaultConnectorStyle}
+                    onSelectStyle={(st) => {
+                      setDefaultConnectorStyle(st);
+                      showToast('Drag any card port to connect');
+                    }}
+                    onArmDivider={(orientation) => {
+                      setPendingPlacement({
+                        label: orientation === 'HORIZONTAL' ? 'Horizontal divider' : 'Vertical divider',
+                        partial: {
+                          type: 'DIVIDER',
+                          title: orientation === 'HORIZONTAL' ? 'Horizontal divider' : 'Vertical divider',
+                          dividerOrientation: orientation,
+                          borderColorHex: '#334155',
+                          colorHex: '#334155',
+                          width: orientation === 'HORIZONTAL' ? 420 : 28,
+                          height: orientation === 'HORIZONTAL' ? 28 : 320,
+                        },
+                      });
+                    }}
+                    onClose={() => setShowConnectorPopover(false)}
+                  />
                 )}
               </div>
 
-              {/* Frame Selector */}
+              {/* Frames & Structured Containers Menu (image3.png) */}
               <div className="relative">
-                <ToolTooltip label="Frame Selector" shortcut="F / Shift+F" position="right" disabled={showFramePopover}>
+                <ToolTooltip label="Frames & Containers" shortcut="F / Shift+F" position="right" disabled={showFramePopover}>
                   <button
                     onClick={() => {
                       const next = !showFramePopover;
@@ -2803,51 +3280,30 @@ export function App() {
                   </button>
                 </ToolTooltip>
                 {showFramePopover && (
-                  <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
-                  >
-                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
-                      <span>Frame Selector</span>
-                      <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">Shift+F</kbd>
-                    </div>
-                    {[
-                      { label: 'Section Frame (16:9)', w: 420, h: 240, shortcut: 'F' },
-                      { label: 'Sub-Board Container', w: 320, h: 190 },
-                      { label: 'Mobile Screen Frame', w: 220, h: 380 },
-                    ].map((fp) => (
-                      <button
-                        key={fp.label}
-                        onClick={() => {
-                          closeAllToolPopovers();
-                          setPendingPlacement({
-                            label: fp.label,
-                            partial: {
-                              type: 'FRAME',
-                              title: fp.label,
-                              content: 'Double-click to open nested board',
-                              shapeKind: 'FRAME',
-                              colorHex: '#2888FA',
-                              width: fp.w,
-                              height: fp.h,
-                            },
-                          });
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between gap-2"
-                      >
-                        <span>{fp.label}</span>
-                        {fp.shortcut && (
-                          <kbd className="text-[10px] font-mono bg-[#F2F3F5] px-1.5 py-0.5 rounded">{fp.shortcut}</kbd>
-                        )}
-                      </button>
-                    ))}
-                  </div>
+                  <LucidFrameMenu
+                    onArmContainer={(item) => {
+                      setPendingPlacement({
+                        label: item.label,
+                        partial: {
+                          type: 'FRAME',
+                          title: item.kind === 'FRAME' ? 'Frame 1' : item.label,
+                          containerKind: item.kind,
+                          content: 'Double-click to open nested sub-board',
+                          shapeKind: 'FRAME',
+                          colorHex: '#18191D',
+                          width: item.w,
+                          height: item.h,
+                        },
+                      });
+                    }}
+                    onClose={() => setShowFramePopover(false)}
+                  />
                 )}
               </div>
 
-              {/* Cards & Media Selector (Note Card / Code Block / Image / Paste / PDF / Voice) */}
+              {/* Image Tools Side Drawer Trigger (image1.png) */}
               <div className="relative">
-                <ToolTooltip label="Insert Cards & Media" shortcut="I" position="right" disabled={showMediaPopover}>
+                <ToolTooltip label="Image tools & Media" shortcut="I" position="right" disabled={showMediaPopover}>
                   <button
                     onClick={() => {
                       const next = !showMediaPopover;
@@ -2862,100 +3318,9 @@ export function App() {
                     <ImagePlus className="w-4 h-4" />
                   </button>
                 </ToolTooltip>
-                {showMediaPopover && (
-                  <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-60 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
-                  >
-                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
-                      <span>Cards &amp; Media</span>
-                      <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">I</kbd>
-                    </div>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        setPendingPlacement({
-                          label: 'Note Card',
-                          partial: {
-                            type: 'NOTE',
-                            title: 'Note Card',
-                            content: 'Double-click to edit Markdown or checklists.',
-                            colorHex: '#FA7811',
-                            width: 250,
-                            height: 165,
-                          },
-                        });
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><StickyNote className="w-3.5 h-3.5 text-[#FA7811]" /> Note Card</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+N</kbd>
-                    </button>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        setPendingPlacement({
-                          label: 'Code Block',
-                          partial: {
-                            type: 'CODE',
-                            title: 'Code Block',
-                            content: 'function process(input: string) {\n  return input.trim();\n}',
-                            colorHex: '#635DFF',
-                            width: 310,
-                            height: 185,
-                          },
-                        });
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><Code2 className="w-3.5 h-3.5 text-[#635DFF]" /> Code Block</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+C</kbd>
-                    </button>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        imageInputRef.current?.click();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><ImagePlus className="w-3.5 h-3.5 text-[#2888FA]" /> Image / Screenshot</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+I</kbd>
-                    </button>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        void handlePasteClipboardImage();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><ClipboardPaste className="w-3.5 h-3.5 text-slate-500" /> Paste Image</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Ctrl+V</kbd>
-                    </button>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        pdfInputRef.current?.click();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><FileText className="w-3.5 h-3.5 text-rose-500" /> Embed PDF</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Shift+D</kbd>
-                    </button>
-                    <button
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        void toggleVoiceRecording();
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-                    >
-                      <span className="flex items-center gap-2"><Mic className="w-3.5 h-3.5 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}</span>
-                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+R</kbd>
-                    </button>
-                  </div>
-                )}
               </div>
 
-              {/* ONE Pen Button (opens Pen / Highlighter / Eraser / Ink Colors selector) */}
+              {/* Pen Tool Full Spectrum Drawer (image7.png) */}
               <div className="relative">
                 <ToolTooltip label="Pen / Mark / Eraser" shortcut="P / M / E" position="right" disabled={showPenPopover}>
                   <button
@@ -2981,86 +3346,23 @@ export function App() {
                   </button>
                 </ToolTooltip>
                 {showPenPopover && (
-                  <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold">Drawing Tools</span>
-                      <button onClick={() => setShowPenPopover(false)}>
-                        <X className="w-3.5 h-3.5 text-[#6B7280]" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-3 gap-1">
-                      <ToolTooltip label="Pen" shortcut="P">
-                        <button
-                          onClick={() => {
-                            setToolMode('PEN');
-                            closeAllToolPopovers();
-                          }}
-                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                            toolMode === 'PEN' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                          }`}
-                        >
-                          <PenTool className="w-3.5 h-3.5" /> Pen (P)
-                        </button>
-                      </ToolTooltip>
-                      <ToolTooltip label="Highlighter" shortcut="M">
-                        <button
-                          onClick={() => {
-                            setToolMode('HIGHLIGHTER');
-                            closeAllToolPopovers();
-                          }}
-                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                            toolMode === 'HIGHLIGHTER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                          }`}
-                        >
-                          <Highlighter className="w-3.5 h-3.5" /> Mark (M)
-                        </button>
-                      </ToolTooltip>
-                      <ToolTooltip label="Eraser" shortcut="E">
-                        <button
-                          onClick={() => {
-                            setToolMode('ERASER');
-                            closeAllToolPopovers();
-                          }}
-                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                            toolMode === 'ERASER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                          }`}
-                        >
-                          <Eraser className="w-3.5 h-3.5" /> Erase (E)
-                        </button>
-                      </ToolTooltip>
-                    </div>
-                    <div className="grid grid-cols-4 gap-1.5 pt-1">
-                      {CARD_PALETTE.map((c) => (
-                        <ToolTooltip key={c.hex} label={c.name}>
-                          <button
-                            onClick={() => {
-                              setPenColor(c.hex);
-                              if (toolMode !== 'HIGHLIGHTER') setToolMode('PEN');
-                              closeAllToolPopovers();
-                            }}
-                            style={{ backgroundColor: c.hex }}
-                            className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
-                            aria-label={c.name}
-                          />
-                        </ToolTooltip>
-                      ))}
-                    </div>
-                    {boardStrokes.length > 0 && (
-                      <button
-                        onClick={async () => {
-                          pushUndo();
-                          await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
-                          closeAllToolPopovers();
-                        }}
-                        className="w-full py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold"
-                      >
-                        Clear All Ink
-                      </button>
-                    )}
-                  </div>
+                  <LucidPenDrawer
+                    toolMode={toolMode}
+                    penColor={penColor}
+                    penWidth={penWidth}
+                    hasStrokes={boardStrokes.length > 0}
+                    onChangeWidth={setPenWidth}
+                    onChangeColor={setPenColor}
+                    onSelectMode={(m) => {
+                      setPendingPlacement(null);
+                      setToolMode(m);
+                    }}
+                    onClearInk={async () => {
+                      pushUndo();
+                      await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
+                    }}
+                    onClose={() => setShowPenPopover(false)}
+                  />
                 )}
               </div>
 
@@ -3096,93 +3398,34 @@ export function App() {
                   <PanelLeft className="w-4 h-4" />
                 </button>
               </ToolTooltip>
-
-              {showStickyPopover && (
-                <MiroStickyPopover
-                  onPickStickyColor={(hex) => {
-                    closeAllToolPopovers();
-                    setPendingPlacement({
-                      label: 'Sticky Note',
-                      partial: {
-                        type: 'NOTE',
-                        title: 'Sticky Note',
-                        content: 'Double-click to edit sticky note',
-                        colorHex: hex,
-                        stickyFillHex: hex,
-                        width: 210,
-                        height: 210,
-                      },
-                    });
-                  }}
-                  onBulkCreateStickies={(lines, hex) => {
-                    closeAllToolPopovers();
-                    setPendingPlacement({
-                      label: `${lines.length} Sticky Notes`,
-                      bulkLines: lines,
-                      partial: {
-                        type: 'NOTE',
-                        title: lines[0] || 'Sticky Note',
-                        content: lines[0] || '',
-                        colorHex: hex,
-                        stickyFillHex: hex,
-                        width: 210,
-                        height: 210,
-                      },
-                    });
-                  }}
-                  onClose={() => setShowStickyPopover(false)}
-                />
-              )}
             </div>
 
-            {/* Shapes Selector Panel (Auto-Hides When Shape Selected) */}
-            {showShapeDrawer && (
-              <div className={`w-60 border-r p-3 overflow-y-auto flex flex-col gap-3 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider opacity-60">Shapes Selector</span>
-                  <button onClick={() => setShowShapeDrawer(false)} className="opacity-60 hover:opacity-100">
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {SHAPE_LIBRARY.map((s) => (
-                    <ToolTooltip key={s.kind} label={`Click or drag to place ${s.label}`} shortcut={s.shortcut}>
-                      <button
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(
-                            'application/atlasboard-shape',
-                            JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
-                          );
-                        }}
-                        onClick={() => {
-                          closeAllToolPopovers();
-                          setPendingPlacement({
-                            label: s.label,
-                            partial: {
-                              type: 'SHAPE',
-                              title: s.label,
-                              shapeKind: s.kind,
-                              colorHex: '#2888FA',
-                              width: s.kind === 'DIAMOND' ? 160 : 175,
-                              height: s.kind === 'DIAMOND' ? 115 : 85,
-                            },
-                          });
-                        }}
-                        className={`w-full px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing relative ${
-                          darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
-                        }`}
-                      >
-                        <span className="text-base leading-none">{s.glyph}</span>
-                        <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
-                        {s.shortcut && (
-                          <kbd className="text-[8.5px] font-mono opacity-65">{s.shortcut}</kbd>
-                        )}
-                      </button>
-                    </ToolTooltip>
-                  ))}
-                </div>
-              </div>
+            {/* Docked Lucidchart Image Tools Side Panel (image1.png) */}
+            {showMediaPopover && (
+              <LucidImageToolsDrawer
+                isRecordingVoice={isRecordingVoice}
+                onUploadImage={() => {
+                  closeAllToolPopovers();
+                  imageInputRef.current?.click();
+                }}
+                onPasteImage={() => {
+                  closeAllToolPopovers();
+                  void handlePasteClipboardImage();
+                }}
+                onEmbedPdf={() => {
+                  closeAllToolPopovers();
+                  pdfInputRef.current?.click();
+                }}
+                onToggleVoice={() => {
+                  closeAllToolPopovers();
+                  void toggleVoiceRecording();
+                }}
+                onArmPlacement={(p) => {
+                  closeAllToolPopovers();
+                  setPendingPlacement(p);
+                }}
+                onClose={() => setShowMediaPopover(false)}
+              />
             )}
           </div>
         )}
@@ -3199,7 +3442,7 @@ export function App() {
             darkTheme={darkTheme}
             toolMode={toolMode}
             penColor={penColor}
-            penWidth={4}
+            penWidth={penWidth}
             snapToGrid={snapToGrid}
             gridStyle={gridStyle}
             comments={boardComments}
@@ -3243,10 +3486,11 @@ export function App() {
               const target = boardNodes.find((n) => n.id === id);
               if (!target) return;
               const u = { ...target, votes: (target.votes ?? 0) + 1, updatedAt: Date.now() };
-              const nextNodes = allNodes.map((n) => (n.id === id ? u : n));
-              setAllNodes(nextNodes);
+              const nextNodes = boardNodes.map((n) => (n.id === id ? u : n));
+              setActiveNodes(nextNodes);
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveNode(u);
-              broadcastCurrentBoard(nextNodes.filter((n) => n.boardId === activeBoardId));
+              broadcastCurrentBoard(nextNodes);
             }}
             onAddCommentAt={async (worldPos, text) => {
               const cm: CanvasComment = {
@@ -3303,8 +3547,8 @@ export function App() {
             }}
             onDeleteStroke={async (strokeId) => {
               pushUndo();
-              const nextStrokes = allStrokes.filter((s) => s.id !== strokeId);
-              setAllStrokes(nextStrokes);
+              setActiveStrokes((prev) => prev.filter((s) => s.id !== strokeId));
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.deleteStroke(strokeId);
             }}
             selectedNodeIds={selectedNodeIds}
@@ -3326,27 +3570,32 @@ export function App() {
             }}
             onUpdateConnector={async (u) => {
               pushUndo();
-              setAllConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
+              setActiveConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(u);
             }}
             onDeleteConnector={async (id) => {
               pushUndo();
-              setAllConnectors((prev) => prev.filter((c) => c.id !== id));
+              setActiveConnectors((prev) => prev.filter((c) => c.id !== id));
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.deleteConnector(id);
               setSelectedConnectorId(null);
             }}
-            onMoveNodes={(updater) => setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updater(boardNodes)])}
+            onMoveNodes={(updater) => setActiveNodes(updater)}
             onPushUndo={pushUndo}
             onCommitNodes={async (updatedBoardNodes) => {
-              setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updatedBoardNodes]);
-              await Promise.all(updatedBoardNodes.map((n) => dbStore.saveNode(n)));
+              setActiveNodes(updatedBoardNodes);
+              setDriveDirtyTick((t) => t + 1);
+              await dbStore.saveNodesBatch(updatedBoardNodes);
               broadcastCurrentBoard(updatedBoardNodes);
             }}
             onUpdateSingleNode={async (u, recordUndo = true) => {
               if (recordUndo) pushUndo();
-              setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+              const next = activeNodes.map((n) => (n.id === u.id ? u : n));
+              setActiveNodes(next);
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveNode(u);
-              broadcastCurrentBoard(boardNodes.map((n) => (n.id === u.id ? u : n)));
+              broadcastCurrentBoard(next);
             }}
             onAddConnector={async (fromNodeId, fromPort, toNodeId, toPort) => {
               if (fromNodeId === toNodeId) return;
@@ -3364,7 +3613,8 @@ export function App() {
                 colorHex: from?.colorHex ?? '#64748B',
                 hasArrowHead: true,
               };
-              setAllConnectors((prev) => [...prev, conn]);
+              setActiveConnectors((prev) => [...prev, conn]);
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
             }}
             onAddStroke={async (points, isHighlighter) => {
@@ -3374,15 +3624,18 @@ export function App() {
                 boardId: activeBoardId,
                 points,
                 colorHex: penColor,
-                strokeWidth: isHighlighter ? 14 : 4,
+                strokeWidth: isHighlighter ? Math.max(12, penWidth * 3) : penWidth,
                 isHighlighter,
                 createdAt: Date.now(),
               };
-              setAllStrokes((prev) => [...prev, stroke]);
+              setActiveStrokes((prev) => [...prev, stroke]);
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveStroke(stroke);
             }}
             onOpenEditor={setEditingNodeId}
             onOpenSubBoard={handleOpenSubBoard}
+            onGridLayoutFrame={handleGridLayoutFrame}
+            onPaintFormatTarget={handlePaintFormatTarget}
             onOpenPdfFullscreen={setFullscreenPdfNodeId}
             onSpotlightToggle={(id) => setSpotlightNodeId((cur) => (cur === id ? null : id))}
             onOpenLinkPicker={setLinkPickerNodeId}
@@ -3444,7 +3697,8 @@ export function App() {
                 colorHex: '#64748B',
                 hasArrowHead: true,
               };
-              setAllConnectors((prev) => [...prev, conn]);
+              setActiveConnectors((prev) => [...prev, conn]);
+              setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
             }}
             onChangeSelectedColor={async (hex) => {
@@ -3456,12 +3710,13 @@ export function App() {
                 return {
                   ...n,
                   colorHex: hex,
-                  ...(isSticky ? { stickyFillHex: hex } : {}),
+                  ...(isSticky ? { stickyFillHex: hex } : { fillHex: hex }),
                   updatedAt: Date.now(),
                 };
               });
-              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+              setActiveNodes(updated);
+              setDriveDirtyTick((t) => t + 1);
+              await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
               broadcastCurrentBoard(updated);
             }}
             onAdjustSelectedFontSize={handleAdjustSelectedFontSize}
@@ -3743,28 +3998,29 @@ export function App() {
       )}
 
       {/* Modals */}
-      {editingNodeId && allNodes.find((n) => n.id === editingNodeId) && (
+      {editingNodeId && activeNodes.find((n) => n.id === editingNodeId) && (
         <NodeEditorModal
-          node={allNodes.find((n) => n.id === editingNodeId)!}
+          node={activeNodes.find((n) => n.id === editingNodeId)!}
           darkTheme={darkTheme}
           onSave={async (u) => {
             pushUndo();
-            setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            setActiveNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            setDriveDirtyTick((t) => t + 1);
             await dbStore.saveNode(u);
           }}
           onClose={() => setEditingNodeId(null)}
         />
       )}
 
-      {fullscreenPdfNodeId && allNodes.find((n) => n.id === fullscreenPdfNodeId) && (
+      {fullscreenPdfNodeId && activeNodes.find((n) => n.id === fullscreenPdfNodeId) && (
         <FullscreenPdfModal
-          node={allNodes.find((n) => n.id === fullscreenPdfNodeId)!}
+          node={activeNodes.find((n) => n.id === fullscreenPdfNodeId)!}
           darkTheme={darkTheme}
           onUpdatePage={async (page) => {
-            const cur = allNodes.find((n) => n.id === fullscreenPdfNodeId);
+            const cur = activeNodes.find((n) => n.id === fullscreenPdfNodeId);
             if (!cur) return;
             const u = { ...cur, pdfPage: page, updatedAt: Date.now() };
-            setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            setActiveNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
             await dbStore.saveNode(u);
           }}
           onClose={() => setFullscreenPdfNodeId(null)}
@@ -3781,9 +4037,9 @@ export function App() {
         />
       )}
 
-      {linkPickerNodeId && allNodes.find((n) => n.id === linkPickerNodeId) && (
+      {linkPickerNodeId && activeNodes.find((n) => n.id === linkPickerNodeId) && (
         <LinkPickerModal
-          sourceNode={allNodes.find((n) => n.id === linkPickerNodeId)!}
+          sourceNode={activeNodes.find((n) => n.id === linkPickerNodeId)!}
           allBoards={allBoards}
           allNodes={allNodes}
           darkTheme={darkTheme}
@@ -3865,6 +4121,7 @@ export function App() {
           onClose={() => setShowExport(false)}
         />
       )}
+      {driveManagerModalElement}
     </div>
   );
 }

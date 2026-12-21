@@ -52,6 +52,7 @@ interface DocumentsHomeProps {
   driveSyncing: boolean;
   onSyncGoogleDrive: () => void;
   onConnectGoogleDrive: () => void;
+  onOpenDriveManager?: () => void;
   onOpenCloudSettings: () => void;
   onSelectFolder: (folderId: HomeFolderView) => void;
   onOpenBoard: (boardId: string) => void;
@@ -82,6 +83,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
   driveSyncing,
   onSyncGoogleDrive,
   onConnectGoogleDrive,
+  onOpenDriveManager,
   onOpenCloudSettings,
   onSelectFolder,
   onOpenBoard,
@@ -331,14 +333,25 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
           </div>
           <div className="flex items-center gap-1.5">
             {driveConnected ? (
-              <button
-                onClick={onSyncGoogleDrive}
-                disabled={driveSyncing}
-                className="flex-1 py-1.5 px-2 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[11px] font-semibold flex items-center justify-center gap-1.5"
-              >
-                <RefreshCw className={`w-3 h-3 text-[#2888FA] ${driveSyncing ? 'animate-spin' : ''}`} />
-                {driveSyncing ? 'Syncing Drive...' : 'Sync Drive'}
-              </button>
+              <>
+                <button
+                  onClick={onSyncGoogleDrive}
+                  disabled={driveSyncing}
+                  className="flex-1 py-1.5 px-2 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[11px] font-semibold flex items-center justify-center gap-1.5"
+                >
+                  <RefreshCw className={`w-3 h-3 text-[#2888FA] ${driveSyncing ? 'animate-spin' : ''}`} />
+                  {driveSyncing ? 'Syncing...' : 'Sync Drive'}
+                </button>
+                {onOpenDriveManager && (
+                  <button
+                    onClick={onOpenDriveManager}
+                    className="py-1.5 px-2 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[11px] font-semibold text-[#2888FA]"
+                    title="Manage Google Drive Folders & Files"
+                  >
+                    Folders
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 onClick={onConnectGoogleDrive}
@@ -473,6 +486,14 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                 <h1 className="text-lg font-extrabold text-[#282C33]">{currentFolderTitle}</h1>
 
                 <div className="flex items-center gap-2 text-xs">
+                  {activeFolder === 'google-drive' && onOpenDriveManager && (
+                    <button
+                      onClick={onOpenDriveManager}
+                      className="px-3 py-1.5 rounded-lg bg-[#2888FA] text-white font-semibold hover:bg-[#1071E5] flex items-center gap-1.5"
+                    >
+                      <Cloud className="w-3.5 h-3.5" /> Manage Drive Folders
+                    </button>
+                  )}
                   <select
                     value={sortBy}
                     onChange={(e) => setSortBy(e.target.value as typeof sortBy)}

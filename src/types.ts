@@ -1,22 +1,46 @@
-export type NodeType = 'NOTE' | 'TEXT' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME';
+export type NodeType = 'NOTE' | 'TEXT' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME' | 'DIVIDER';
 export type ShapeKind =
   | 'RECTANGLE'
   | 'ROUNDED_RECT'
   | 'DIAMOND'
   | 'CIRCLE'
   | 'PILL'
-  | 'DATABASE'
-  | 'DOCUMENT'
+  | 'TRIANGLE'
+  | 'CLOUD'
+  | 'STAR'
+  | 'RIGHT_ARROW'
+  | 'DOUBLE_ARROW'
   | 'PARALLELOGRAM'
   | 'HEXAGON'
+  | 'OCTAGON'
+  | 'CALLOUT'
+  | 'DATABASE'
+  | 'DOCUMENT'
+  | 'BRACE'
   | 'FRAME';
+export type ContainerKind =
+  | 'FRAME'
+  | 'GRID_FRAME'
+  | 'CONTAINER'
+  | 'TEXTPAD'
+  | 'DYNAMIC_TABLE'
+  | 'TABLE'
+  | 'TIMELINE'
+  | 'MIND_MAP'
+  | 'SWIMLANE'
+  | 'MULTILANE_POOL'
+  | 'SMART_CONTAINER';
 export type KanbanStatus = 'NONE' | 'TODO' | 'DOING' | 'DONE';
 export type PortSide = 'TOP' | 'RIGHT' | 'BOTTOM' | 'LEFT';
-export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT' | 'SKETCH';
+export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT' | 'CYCLICAL' | 'SKETCH';
 export type GridStyle = 'SQUARE' | 'DOT' | 'NONE';
 export type CanvasToolMode =
   | 'SELECT'
   | 'PAN'
+  | 'EXPAND'
+  | 'FREEHAND_SELECT'
+  | 'CURSOR_CHAT'
+  | 'PAINT_FORMAT'
   | 'BOX_SELECT'
   | 'PEN'
   | 'HIGHLIGHTER'
@@ -74,6 +98,7 @@ export interface Board {
   shared?: boolean;
   joinCode?: string;
   driveFileId?: string;
+  driveFolderId?: string | null;
   boardNotes?: string;
   workspace?: string;
   viewportX: number;
@@ -95,10 +120,18 @@ export interface CanvasNode {
   width: number;
   height: number;
   colorHex: string;
+  fillHex?: string;
   borderColorHex?: string;
+  borderStyle?: 'solid' | 'dashed' | 'dotted' | 'none';
+  borderWidth?: number;
   textColorHex?: string;
   fontSize?: number;
   fontWeight?: 'normal' | 'bold';
+  fontFamily?: string;
+  textAlign?: 'left' | 'center' | 'right';
+  rotation?: number;
+  containerKind?: ContainerKind;
+  dividerOrientation?: 'HORIZONTAL' | 'VERTICAL';
   tags: string[];
   checklist: ChecklistItem[];
   mediaId?: string | null;
@@ -294,6 +327,26 @@ export const MIRO_STICKY_PALETTE = [
   '#B6E8FF', '#7CD4FD', '#D8C7FF', '#C4B5FD', '#FFCCE5', '#FDA4AF',
   '#FFFFFF', '#E5E7EB', '#FEF08A', '#FDE047', '#FDBA74', '#FB7185',
   '#86EFAC', '#34D399', '#60A5FA', '#A78BFA', '#F472B6', '#334155',
+] as const;
+
+export const LUCID_STICKY_FANS: readonly (readonly string[])[] = [
+  ['#5B5FF6', '#8387F9', '#C8CBFD', '#A832F5', '#D68DFB', '#F0D5FD', '#D81B9C', '#FA7BD4', '#FBC9EC'],
+  ['#E11D1D', '#F86B6B', '#FAC5C5', '#C24D00', '#FA8C28', '#FCD5A7', '#F5BD00', '#FCE038', '#FCF29C'],
+  ['#0B7D0B', '#3E9C42', '#BEE6C0', '#007B6D', '#00BD9D', '#B2F2E6', '#106EE8', '#68ADFA', '#C7E0FD'],
+  ['#806E50', '#BCB096', '#E3DCC3', '#0B0B0D', '#474F59', '#6A717D', '#99A1AB', '#CDD2D8', '#FFFFFF'],
+] as const;
+
+export const LUCID_PEN_SPECTRUM: readonly (readonly string[])[] = [
+  ['#615CF2', '#8B87FA', '#C7C6FB', '#E5E7EB', '#F9FAFB'],
+  ['#B830F7', '#D68AF9', '#F0D4FC', '#FFFFFF', '#E5E7EB'],
+  ['#D81B92', '#F97CC9', '#FDC8E8', '#D1D5DB', '#9CA3AF'],
+  ['#E11D1D', '#F66D6D', '#FAC4C4', '#9CA3AF', '#6B7280'],
+  ['#C84B00', '#FA8B28', '#FCD6A7', '#6B7280', '#4B5563'],
+  ['#F5BD00', '#FCE038', '#FCF29C', '#4B5563', '#374151'],
+  ['#0D7A0B', '#4AA948', '#BDE5BC', '#374151', '#1F2937'],
+  ['#007C6D', '#00C29E', '#B3F1E5', '#1F2937', '#111827'],
+  ['#0F6AE8', '#66ACFA', '#C8E0FD', '#111827', '#000000'],
+  ['#827052', '#BDB299', '#E5DFC7', '#000000', '#000000'],
 ] as const;
 
 export const MIRO_REACTIONS = [
