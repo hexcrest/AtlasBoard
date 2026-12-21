@@ -371,6 +371,12 @@ export const NodeCard: React.FC<NodeCardProps> = ({
                     autoFocus
                     value={inlineTitle}
                     onChange={(e) => setInlineTitle(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        (e.target as HTMLTextAreaElement).blur();
+                      }
+                    }}
                     onBlur={() => {
                       setInlineEditing(false);
                       onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
@@ -392,6 +398,12 @@ export const NodeCard: React.FC<NodeCardProps> = ({
                     onChange={(e) => {
                       setInlineTitle(e.target.value);
                       setInlineBody(e.target.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        (e.target as HTMLTextAreaElement).blur();
+                      }
                     }}
                     onBlur={() => {
                       setInlineEditing(false);

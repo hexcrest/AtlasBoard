@@ -55,6 +55,7 @@ import {
   FreehandStroke,
   GridStyle,
   MIRO_REACTIONS,
+  MIRO_STICKY_PALETTE,
   NodeLink,
   PendingPlacement,
   PortSide,
@@ -83,6 +84,8 @@ import {
 import { MiroStickyPopover, ShareBoardModal } from './components/CloudSyncModals';
 import { BoardSettingsModal } from './components/BoardSettingsModal';
 import { ConnectorLineShapeIcon } from './components/ConnectorLineShapeIcon';
+import { ToolTooltip } from './components/ToolTooltip';
+import { SHORTCUT_GROUPS, isEditableTarget } from './utils/shortcuts';
 import { dbStore } from './storage/indexedDb';
 import {
   clearSession,
@@ -142,12 +145,12 @@ function parseHashRoute(isLoggedIn: boolean): AppRoute {
   return isLoggedIn ? { view: 'home', folderId: 'recent' } : { view: 'landing' };
 }
 
-const SHAPE_LIBRARY: Array<{ kind: ShapeKind; label: string; glyph: string }> = [
-  { kind: 'RECTANGLE', label: 'Process', glyph: '▭' },
-  { kind: 'ROUNDED_RECT', label: 'Rounded', glyph: '▢' },
-  { kind: 'DIAMOND', label: 'Decision', glyph: '◇' },
+const SHAPE_LIBRARY: Array<{ kind: ShapeKind; label: string; glyph: string; shortcut?: string }> = [
+  { kind: 'RECTANGLE', label: 'Process', glyph: '▭', shortcut: 'R' },
+  { kind: 'ROUNDED_RECT', label: 'Rounded', glyph: '▢', shortcut: 'Shift+R' },
+  { kind: 'DIAMOND', label: 'Decision', glyph: '◇', shortcut: 'D' },
   { kind: 'PILL', label: 'Terminator', glyph: '⬭' },
-  { kind: 'CIRCLE', label: 'Circle', glyph: '○' },
+  { kind: 'CIRCLE', label: 'Circle', glyph: '○', shortcut: 'O' },
   { kind: 'DATABASE', label: 'Database', glyph: '⛁' },
   { kind: 'DOCUMENT', label: 'Document', glyph: '📄' },
   { kind: 'PARALLELOGRAM', label: 'Data / I-O', glyph: '▱' },
@@ -257,6 +260,7 @@ export function App() {
 
   const undoMapRef = useRef<Map<string, SnapshotPayload[]>>(new Map());
   const redoMapRef = useRef<Map<string, SnapshotPayload[]>>(new Map());
+  const copiedNodesRef = useRef<CanvasNode[]>([]);
   const [undoTick, setUndoTick] = useState(0);
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1064,56 +1068,826 @@ export function App() {
     ]
   );
 
+  const handleZoomStep = useCallback(
+    (factor: number) => {
+      const vw = window.innerWidth / 2;
+      const vh = window.innerHeight / 2;
+      const nz = Math.min(5, Math.max(0.05, zoom * factor));
+      const wx = (vw - pan.x) / zoom;
+      const wy = (vh - pan.y) / zoom;
+      const np = { x: vw - wx * nz, y: vh - wy * nz };
+      setZoom(nz);
+      setPan(np);
+      void commitViewport(np, nz);
+    },
+    [pan, zoom, commitViewport],
+  );
+
+  const handleResetZoom = useCallback(() => {
+    const vw = window.innerWidth / 2;
+    const vh = window.innerHeight / 2;
+    const wx = (vw - pan.x) / zoom;
+    const wy = (vh - pan.y) / zoom;
+    const np = { x: vw - wx, y: vh - wy };
+    setZoom(1);
+    setPan(np);
+    void commitViewport(np, 1);
+  }, [pan, zoom, commitViewport]);
+
+  const handleDuplicateSelected = useCallback(async () => {
+    const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
+    if (!sel.length) return;
+    pushUndo();
+    const now = Date.now();
+    const copies = sel.map((n) => ({
+      ...n,
+      id: uid(),
+      x: n.x + 32,
+      y: n.y + 32,
+      subBoardId: null,
+      createdAt: now,
+      updatedAt: now,
+    }));
+    setAllNodes((prev) => [...prev, ...copies]);
+    setSelectedNodeIds(new Set(copies.map((c) => c.id)));
+    await Promise.all(copies.map((c) => dbStore.saveNode(c)));
+  }, [boardNodes, selectedNodeIds, pushUndo]);
+
+  const handleAlignSelected = useCallback(async () => {
+    const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
+    if (sel.length < 2) return;
+    pushUndo();
+    const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
+    let cx = sel[0].x;
+    const aligned = sel.map((n) => {
+      const u = { ...n, x: Math.round(cx / 20) * 20, y: avgY, updatedAt: Date.now() };
+      cx += n.width + 32;
+      return u;
+    });
+    const map = new Map(aligned.map((n) => [n.id, n]));
+    setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
+    await Promise.all(aligned.map((n) => dbStore.saveNode(n)));
+  }, [boardNodes, selectedNodeIds, pushUndo]);
+
+  const handleAdjustSelectedFontSize = useCallback(
+    async (delta: number) => {
+      if (selectedNodeIds.size === 0) return;
+      pushUndo();
+      const updated = boardNodes.map((n) =>
+        selectedNodeIds.has(n.id)
+          ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
+          : n,
+      );
+      setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+      await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+    },
+    [boardNodes, selectedNodeIds, activeBoardId, pushUndo],
+  );
+
+  const handleToggleSelectedBold = useCallback(async () => {
+    if (selectedNodeIds.size === 0) return;
+    pushUndo();
+    const updated = boardNodes.map((n) =>
+      selectedNodeIds.has(n.id)
+        ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
+        : n,
+    );
+    setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+    await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+  }, [boardNodes, selectedNodeIds, activeBoardId, pushUndo]);
+
+  const handleNudgeSelected = useCallback(
+    async (dx: number, dy: number) => {
+      if (selectedNodeIds.size === 0) return;
+      pushUndo();
+      const updated = boardNodes.map((n) =>
+        selectedNodeIds.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy, updatedAt: Date.now() } : n,
+      );
+      setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+      await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+      broadcastCurrentBoard(updated);
+    },
+    [boardNodes, selectedNodeIds, activeBoardId, pushUndo, broadcastCurrentBoard],
+  );
+
+  const handleOpenSubBoard = useCallback(
+    async (frameNode: CanvasNode) => {
+      if (!currentUser) return;
+      if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
+        await openDocument(frameNode.subBoardId);
+        return;
+      }
+      const now = Date.now();
+      const sub: Board = {
+        id: uid(),
+        ownerId: currentUser.id,
+        title: frameNode.title || 'Sub-Board',
+        parentBoardId: activeBoardId,
+        parentNodeId: frameNode.id,
+        viewportX: 0,
+        viewportY: 0,
+        viewportZoom: 1,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const updatedFrame = { ...frameNode, subBoardId: sub.id, updatedAt: now };
+      await dbStore.saveBoard(sub);
+      await dbStore.saveNode(updatedFrame);
+      setAllBoards((prev) => [...prev, sub]);
+      setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
+      setActiveBoardId(sub.id);
+      setPan({ x: 0, y: 0 });
+      setZoom(1);
+      navigate({ view: 'document', documentId: sub.id });
+    },
+    [currentUser, allBoards, activeBoardId, openDocument, navigate],
+  );
+
+  const handleStartPresentation = useCallback(() => {
+    const ordered = [...boardNodes].sort(
+      (a, b) => (a.slideOrder ?? 9999) - (b.slideOrder ?? 9999) || a.y - b.y || a.x - b.x,
+    );
+    if (!ordered.length) {
+      showToast('Add at least one item to present');
+      return;
+    }
+    setPresentationSlideIds(ordered.map((n) => n.id));
+    setPresentationIndex(0);
+    setPresentationActive(true);
+    focusOnNode(ordered[0], 1.15);
+  }, [boardNodes, focusOnNode, showToast]);
+
+  const handleCreateNewPage = useCallback(async () => {
+    if (!rootDocument || !currentUser) return;
+    const now = Date.now();
+    const pageNum = documentPages.length + 1;
+    const np: Board = {
+      id: uid(),
+      ownerId: currentUser.id,
+      title: `Page ${pageNum}`,
+      parentBoardId: rootDocument.id,
+      parentNodeId: null,
+      viewportX: 0,
+      viewportY: 0,
+      viewportZoom: 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await dbStore.saveBoard(np);
+    setAllBoards((p) => [...p, np]);
+    await openDocument(np.id);
+  }, [rootDocument, currentUser, documentPages.length, openDocument]);
+
+  const handleSwitchPage = useCallback(
+    async (delta: number) => {
+      if (documentPages.length <= 1) return;
+      const curIdx = documentPages.findIndex((p) => p.id === activeBoardId);
+      if (curIdx === -1) return;
+      const nextIdx = (curIdx + delta + documentPages.length) % documentPages.length;
+      await openDocument(documentPages[nextIdx].id);
+    },
+    [documentPages, activeBoardId, openDocument],
+  );
+
+  const handleToggleDraftLive = useCallback(async () => {
+    if (!activeBoard) return;
+    const updated = { ...activeBoard, shared: !activeBoard.shared, updatedAt: Date.now() };
+    await dbStore.saveBoard(updated);
+    setAllBoards((p) => p.map((b) => (b.id === updated.id ? updated : b)));
+    if (updated.shared) {
+      const ok = await publishBoardToCloud({
+        board: updated,
+        nodes: boardNodes,
+        connectors: boardConnectors,
+        strokes: boardStrokes,
+        comments: boardComments,
+        updatedAt: Date.now(),
+      });
+      setCloudSynced(ok);
+      showToast('Board is Live for collaborators');
+    } else {
+      showToast('Switched to Draft');
+    }
+  }, [activeBoard, boardNodes, boardConnectors, boardStrokes, boardComments, showToast]);
+
+  const handleCopyShareLink = useCallback(() => {
+    if (!activeBoard) return;
+    const shareUrl = `${window.location.origin}/#/document/${activeBoard.id}?share=1`;
+    void navigator.clipboard?.writeText(shareUrl);
+    showToast('Shareable board link copied');
+  }, [activeBoard, showToast]);
+
+  const handleToggleTimer = useCallback(() => {
+    const next: CollabTimerState = collabTimer.running
+      ? { ...collabTimer, running: false, updatedAt: Date.now() }
+      : {
+          running: true,
+          durationSec: 300,
+          remainingSec: collabTimer.remainingSec > 0 ? collabTimer.remainingSec : 300,
+          updatedAt: Date.now(),
+        };
+    setCollabTimer(next);
+    collabSessionRef.current?.sendTimer(next);
+  }, [collabTimer]);
+
   // Global keyboard shortcuts (only active in Document Editor)
   useEffect(() => {
     if (route.view !== 'document') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+      if (e.code === 'Space' && !isEditableTarget(e.target)) {
         setIsSpacePressed(true);
       }
-      const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
+      const inInput = isEditableTarget(e.target);
       const modalOpen = Boolean(
-        editingNodeId || showSearch || showTemplates || showSnapshots || showExport || showBoardSettings || fullscreenPdfNodeId || showShareDialog
+        editingNodeId ||
+          showSearch ||
+          showTemplates ||
+          showSnapshots ||
+          showExport ||
+          showBoardSettings ||
+          fullscreenPdfNodeId ||
+          showShareDialog ||
+          showHelpModal ||
+          linkPickerNodeId,
       );
+      const key = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setShowSearch(true);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput && !modalOpen) {
-        e.preventDefault();
-        if (e.shiftKey) void handleRedo();
-        else void handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inInput && !modalOpen) {
-        e.preventDefault();
-        void handleRedo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a' && !inInput && !modalOpen) {
-        e.preventDefault();
-        setSelectedNodeIds(new Set(boardNodes.map((n) => n.id)));
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && !inInput && !modalOpen) {
-        void handleDeleteSelected();
-      } else if (e.key === 'Escape') {
+      // Always allow Escape
+      if (e.key === 'Escape') {
         if (pendingPlacement) setPendingPlacement(null);
         else if (presentationActive) setPresentationActive(false);
+        else if (showHelpModal) setShowHelpModal(false);
         else if (showSearch) setShowSearch(false);
+        else if (showTemplates) setShowTemplates(false);
+        else if (showSnapshots) setShowSnapshots(false);
+        else if (showExport) setShowExport(false);
+        else if (showBoardSettings) setShowBoardSettings(false);
+        else if (fullscreenPdfNodeId) setFullscreenPdfNodeId(null);
+        else if (showShareDialog) setShowShareDialog(false);
+        else if (linkPickerNodeId) setLinkPickerNodeId(null);
         else if (editingNodeId) setEditingNodeId(null);
-        else setSelectedNodeIds(new Set());
-      } else if (presentationActive && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
-        const next = Math.min(presentationSlideIds.length - 1, presentationIndex + 1);
-        setPresentationIndex(next);
-        const node = boardNodes.find((n) => n.id === presentationSlideIds[next]);
-        if (node) focusOnNode(node, 1.15);
-      } else if (presentationActive && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
-        const prev = Math.max(0, presentationIndex - 1);
-        setPresentationIndex(prev);
-        const node = boardNodes.find((n) => n.id === presentationSlideIds[prev]);
-        if (node) focusOnNode(node, 1.15);
+        else if (showBoardNotes) setShowBoardNotes(false);
+        else if (
+          showStickyPopover ||
+          showShapeDrawer ||
+          showTextPopover ||
+          showConnectorPopover ||
+          showFramePopover ||
+          showMediaPopover ||
+          showPenPopover ||
+          showBurgerMenu ||
+          showFacilitationPopover
+        ) {
+          closeAllToolPopovers();
+        } else if (toolMode !== 'SELECT') {
+          setToolMode('SELECT');
+        } else {
+          setSelectedNodeIds(new Set());
+          setSelectedConnectorId(null);
+        }
+        return;
+      }
+
+      // Presentation slide stepping
+      if (presentationActive) {
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+          e.preventDefault();
+          const next = Math.min(presentationSlideIds.length - 1, presentationIndex + 1);
+          setPresentationIndex(next);
+          const node = boardNodes.find((n) => n.id === presentationSlideIds[next]);
+          if (node) focusOnNode(node, 1.15);
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          const prev = Math.max(0, presentationIndex - 1);
+          setPresentationIndex(prev);
+          const node = boardNodes.find((n) => n.id === presentationSlideIds[prev]);
+          if (node) focusOnNode(node, 1.15);
+        }
+        return;
+      }
+
+      // Allow Ctrl+F even from anywhere inside editor
+      if (mod && key === 'f') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setShowSearch(true);
+        return;
+      }
+
+      // Skip all other shortcuts when typing inside inputs/editors or when a modal is open
+      if (inInput || modalOpen) return;
+
+      // '?' opens Keyboard Shortcuts Reference
+      if (e.key === '?') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setShowHelpModal(true);
+        return;
+      }
+
+      // Ctrl/Cmd combinations
+      if (mod) {
+        if (key === 'z') {
+          e.preventDefault();
+          if (e.shiftKey) void handleRedo();
+          else void handleUndo();
+        } else if (key === 'y') {
+          e.preventDefault();
+          void handleRedo();
+        } else if (key === 'a') {
+          e.preventDefault();
+          setSelectedNodeIds(new Set(boardNodes.map((n) => n.id)));
+        } else if (key === 'd') {
+          e.preventDefault();
+          void handleDuplicateSelected();
+        } else if (key === 'c' && e.shiftKey) {
+          e.preventDefault();
+          handleCopyShareLink();
+        } else if (key === 'c') {
+          const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
+          if (sel.length > 0 && !window.getSelection()?.toString()) {
+            e.preventDefault();
+            copiedNodesRef.current = sel;
+            if (sel.length === 1 && sel[0].type === 'CODE') {
+              void navigator.clipboard?.writeText(sel[0].content);
+              showToast('Code copied to clipboard');
+            } else {
+              showToast(`Copied ${sel.length} item${sel.length > 1 ? 's' : ''}`);
+            }
+          }
+        } else if (key === 'v') {
+          if (copiedNodesRef.current.length > 0) {
+            e.preventDefault();
+            pushUndo();
+            const now = Date.now();
+            const pasted = copiedNodesRef.current.map((n) => ({
+              ...n,
+              id: uid(),
+              boardId: activeBoardId,
+              x: n.x + 36,
+              y: n.y + 36,
+              subBoardId: null,
+              createdAt: now,
+              updatedAt: now,
+            }));
+            copiedNodesRef.current = pasted;
+            setAllNodes((prev) => [...prev, ...pasted]);
+            setSelectedNodeIds(new Set(pasted.map((p) => p.id)));
+            void Promise.all(pasted.map((p) => dbStore.saveNode(p)));
+          }
+        } else if (key === 'b') {
+          if (selectedNodeIds.size > 0) {
+            e.preventDefault();
+            void handleToggleSelectedBold();
+          }
+        } else if (key === 'k') {
+          if (selectedNodeIds.size === 1) {
+            e.preventDefault();
+            setLinkPickerNodeId(Array.from(selectedNodeIds)[0]);
+          }
+        } else if (key === 's') {
+          e.preventDefault();
+          if (activeBoard && driveConnected) {
+            void syncSingleBoardToDrive(activeBoard);
+          } else {
+            void createSnapshot('Quick Save (Ctrl+S)');
+            showToast('Saved board snapshot locally');
+          }
+        } else if (e.key === ',') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowBoardSettings(true);
+        } else if (e.key === '=' || e.key === '+') {
+          e.preventDefault();
+          handleZoomStep(1.18);
+        } else if (e.key === '-') {
+          e.preventDefault();
+          handleZoomStep(0.85);
+        } else if (e.key === '0') {
+          e.preventDefault();
+          handleResetZoom();
+        }
+        return;
+      }
+
+      // Alt combinations
+      if (e.altKey) {
+        if (key === '1') {
+          e.preventDefault();
+          void handleTransformSelected('MIND_MAP');
+        } else if (key === '2') {
+          e.preventDefault();
+          void handleTransformSelected('FLOWCHART');
+        } else if (key === '3') {
+          e.preventDefault();
+          void handleTransformSelected('PRESENTATION');
+        } else if (key === 'n') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setPendingPlacement({
+            label: 'Note Card',
+            partial: {
+              type: 'NOTE',
+              title: 'Note Card',
+              content: 'Double-click to edit Markdown or checklists.',
+              colorHex: '#FA7811',
+              width: 250,
+              height: 165,
+            },
+          });
+        } else if (key === 'c') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setPendingPlacement({
+            label: 'Code Block',
+            partial: {
+              type: 'CODE',
+              title: 'Code Block',
+              content: 'function process(input: string) {\n  return input.trim();\n}',
+              colorHex: '#635DFF',
+              width: 310,
+              height: 185,
+            },
+          });
+        } else if (key === 'i') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          imageInputRef.current?.click();
+        } else if (key === 'r') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          void toggleVoiceRecording();
+        } else if (key === 'h') {
+          e.preventDefault();
+          void commitViewport();
+          navigate({ view: 'home', folderId: 'recent' });
+        } else if (key === 'm') {
+          e.preventDefault();
+          setShowBurgerMenu((v) => !v);
+        } else if (key === 'b') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowBacklinks((v) => !v);
+        } else if (key === 't') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowTemplates(true);
+        } else if (key === 'v') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowSnapshots(true);
+        } else if (key === 'e') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowExport(true);
+        } else if (key === 's') {
+          e.preventDefault();
+          setShowShareDialog(true);
+        } else if (key === 'l') {
+          e.preventDefault();
+          void handleToggleDraftLive();
+        } else if (key === 'd') {
+          e.preventDefault();
+          setDarkTheme((v) => {
+            void dbStore.setPref('darkTheme', !v);
+            showToast(!v ? 'Dark Canvas enabled' : 'Light Paper Grid enabled');
+            return !v;
+          });
+        } else if (key === 'p') {
+          e.preventDefault();
+          void handleCreateNewPage();
+        } else if (e.key === '[') {
+          e.preventDefault();
+          void handleSwitchPage(-1);
+        } else if (e.key === ']') {
+          e.preventDefault();
+          void handleSwitchPage(1);
+        } else if (key === '5') {
+          e.preventDefault();
+          handleToggleTimer();
+        } else if (key === 'w') {
+          e.preventDefault();
+          setShowBoardNotes((v) => !v);
+        } else if (key === 'q') {
+          e.preventDefault();
+          clearSession();
+          setCurrentUser(null);
+          navigate({ view: 'login' });
+        }
+        return;
+      }
+
+      // Function keys, Delete, Enter, Arrows
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        void handleDeleteSelected();
+        return;
+      }
+      if (e.key === 'F2') {
+        e.preventDefault();
+        if (selectedNodeIds.size === 1) {
+          setEditingNodeId(Array.from(selectedNodeIds)[0]);
+        } else if (activeBoard) {
+          setDocTitleDraft(activeBoard.title);
+          setEditingDocTitle(true);
+        }
+        return;
+      }
+      if (e.key === 'F5' || (e.key === 'Enter' && e.shiftKey)) {
+        e.preventDefault();
+        handleStartPresentation();
+        return;
+      }
+      if (e.key === 'Enter') {
+        if (selectedConnectorId) {
+          e.preventDefault();
+          const conn = boardConnectors.find((c) => c.id === selectedConnectorId);
+          if (conn) {
+            const next = { ...conn, hasArrowHead: !conn.hasArrowHead };
+            setAllConnectors((prev) => prev.map((c) => (c.id === conn.id ? next : c)));
+            void dbStore.saveConnector(next);
+          }
+        } else if (selectedNodeIds.size === 1) {
+          e.preventDefault();
+          const single = boardNodes.find((n) => n.id === Array.from(selectedNodeIds)[0]);
+          if (single) {
+            if (single.type === 'PDF') setFullscreenPdfNodeId(single.id);
+            else if (single.type === 'FRAME') void handleOpenSubBoard(single);
+            else setEditingNodeId(single.id);
+          }
+        }
+        return;
+      }
+      if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        if (selectedNodeIds.size > 0) {
+          e.preventDefault();
+          const step = e.shiftKey ? 40 : snapToGrid ? 20 : 10;
+          const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+          const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+          void handleNudgeSelected(dx, dy);
+        }
+        return;
+      }
+
+      // Shift + Key shortcuts
+      if (e.shiftKey) {
+        if (key === 'n') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowStickyPopover(true);
+        } else if (key === 't') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowTextPopover(true);
+        } else if (key === 'f') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowFramePopover(true);
+        } else if (key === 'p') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setShowPenPopover(true);
+        } else if (key === 'r') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          setPendingPlacement({
+            label: 'Rounded',
+            partial: {
+              type: 'SHAPE',
+              title: 'Rounded',
+              shapeKind: 'ROUNDED_RECT',
+              colorHex: '#2888FA',
+              width: 175,
+              height: 85,
+            },
+          });
+        } else if (key === 's') {
+          if (selectedNodeIds.size === 1) {
+            e.preventDefault();
+            const id = Array.from(selectedNodeIds)[0];
+            setSpotlightNodeId((cur) => (cur === id ? null : id));
+          }
+        } else if (key === 'a') {
+          e.preventDefault();
+          void handleAlignSelected();
+        } else if (key === 'd') {
+          e.preventDefault();
+          closeAllToolPopovers();
+          pdfInputRef.current?.click();
+        } else if (key === 'g') {
+          e.preventDefault();
+          setSnapToGrid((v) => {
+            void dbStore.setPref('snapToGrid', !v);
+            showToast(!v ? 'Snap to Grid ON' : 'Snap to Grid OFF');
+            return !v;
+          });
+        } else if (key === 'u') {
+          e.preventDefault();
+          setShowRemoteCursors((v) => !v);
+        } else if (key === 'v') {
+          e.preventDefault();
+          setVotingActive((v) => !v);
+        } else if (key === 'w') {
+          if (selectedConnectorId) {
+            e.preventDefault();
+            const conn = boardConnectors.find((c) => c.id === selectedConnectorId);
+            if (conn) {
+              const next = { ...conn, hasArrowHead: !conn.hasArrowHead };
+              setAllConnectors((prev) => prev.map((c) => (c.id === conn.id ? next : c)));
+              void dbStore.saveConnector(next);
+            }
+          }
+        } else if (e.key === '!' || e.code === 'Digit1') {
+          e.preventDefault();
+          fitToScreen();
+        }
+        return;
+      }
+
+      // Single-key tool, navigation & formatting shortcuts
+      if (key === 'v') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('SELECT');
+      } else if (key === 'n') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Sticky Note',
+          partial: {
+            type: 'NOTE',
+            title: 'Sticky Note',
+            content: 'Double-click to edit sticky note',
+            colorHex: MIRO_STICKY_PALETTE[0],
+            stickyFillHex: MIRO_STICKY_PALETTE[0],
+            width: 210,
+            height: 210,
+          },
+        });
+      } else if (key === 's') {
+        e.preventDefault();
+        const next = !showShapeDrawer;
+        closeAllToolPopovers();
+        setShowShapeDrawer(next);
+      } else if (key === 'r') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Process',
+          partial: {
+            type: 'SHAPE',
+            title: 'Process',
+            shapeKind: 'RECTANGLE',
+            colorHex: '#2888FA',
+            width: 175,
+            height: 85,
+          },
+        });
+      } else if (key === 'd') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Decision',
+          partial: {
+            type: 'SHAPE',
+            title: 'Decision',
+            shapeKind: 'DIAMOND',
+            colorHex: '#2888FA',
+            width: 160,
+            height: 115,
+          },
+        });
+      } else if (key === 'o') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Circle',
+          partial: {
+            type: 'SHAPE',
+            title: 'Circle',
+            shapeKind: 'CIRCLE',
+            colorHex: '#2888FA',
+            width: 175,
+            height: 85,
+          },
+        });
+      } else if (key === 't') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Heading',
+          partial: {
+            type: 'TEXT',
+            title: 'Heading',
+            colorHex: '#282C33',
+            fontSize: 28,
+            fontWeight: 'bold',
+            width: 300,
+            height: 68,
+          },
+        });
+      } else if (key === 'a') {
+        e.preventDefault();
+        const next = !showConnectorPopover;
+        closeAllToolPopovers();
+        setShowConnectorPopover(next);
+      } else if (key === 'f') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement({
+          label: 'Section Frame (16:9)',
+          partial: {
+            type: 'FRAME',
+            title: 'Section Frame (16:9)',
+            content: 'Double-click to open nested board',
+            shapeKind: 'FRAME',
+            colorHex: '#2888FA',
+            width: 420,
+            height: 240,
+          },
+        });
+      } else if (key === 'i') {
+        e.preventDefault();
+        const next = !showMediaPopover;
+        closeAllToolPopovers();
+        setShowMediaPopover(next);
+      } else if (key === 'p') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('PEN');
+      } else if (key === 'm') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('HIGHLIGHTER');
+      } else if (key === 'e') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('ERASER');
+      } else if (key === 'c') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode('COMMENT');
+      } else if (key === 'l') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setPendingPlacement(null);
+        setToolMode((cur) => (cur === 'LASER' ? 'SELECT' : 'LASER'));
+      } else if (key === 'q') {
+        e.preventDefault();
+        setShowFacilitationPopover((v) => !v);
+      } else if (key === 'g') {
+        e.preventDefault();
+        const order: GridStyle[] = ['SQUARE', 'DOT', 'NONE'];
+        const nextGrid = order[(order.indexOf(gridStyle) + 1) % order.length];
+        setGridStyle(nextGrid);
+        void dbStore.setPref('gridStyle', nextGrid);
+        showToast(`Grid: ${nextGrid}`);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        closeAllToolPopovers();
+        setShowSearch(true);
+      } else if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        handleZoomStep(1.18);
+      } else if (e.key === '-') {
+        e.preventDefault();
+        handleZoomStep(0.85);
+      } else if (e.key === '0') {
+        e.preventDefault();
+        handleResetZoom();
+      } else if (e.key === '1') {
+        e.preventDefault();
+        fitToScreen();
+      } else if (e.key === '[' || e.key === ']') {
+        const single = selectedNodeIds.size === 1 ? boardNodes.find((n) => n.id === Array.from(selectedNodeIds)[0]) : null;
+        if (single?.type === 'PDF') {
+          e.preventDefault();
+          const nextPage =
+            e.key === '['
+              ? Math.max(0, single.pdfPage - 1)
+              : Math.min(Math.max(0, single.pdfPageCount - 1), single.pdfPage + 1);
+          if (nextPage !== single.pdfPage) {
+            const u = { ...single, pdfPage: nextPage, updatedAt: Date.now() };
+            setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            void dbStore.saveNode(u);
+          }
+        } else if (selectedNodeIds.size > 0) {
+          e.preventDefault();
+          void handleAdjustSelectedFontSize(e.key === '[' ? -2 : 2);
+        }
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setIsSpacePressed(false);
     };
     const onPaste = (e: ClipboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (isEditableTarget(e.target)) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       for (const item of Array.from(items)) {
@@ -1134,6 +1908,8 @@ export function App() {
     };
   }, [
     route.view,
+    activeBoard,
+    activeBoardId,
     editingNodeId,
     showSearch,
     showTemplates,
@@ -1142,16 +1918,59 @@ export function App() {
     showBoardSettings,
     fullscreenPdfNodeId,
     showShareDialog,
+    showHelpModal,
+    linkPickerNodeId,
+    showBoardNotes,
+    showStickyPopover,
+    showShapeDrawer,
+    showTextPopover,
+    showConnectorPopover,
+    showFramePopover,
+    showMediaPopover,
+    showPenPopover,
+    showBurgerMenu,
+    showFacilitationPopover,
+    toolMode,
     presentationActive,
     pendingPlacement,
     presentationIndex,
     presentationSlideIds,
     boardNodes,
+    boardConnectors,
+    selectedNodeIds,
+    selectedConnectorId,
+    snapToGrid,
+    gridStyle,
+    driveConnected,
+    closeAllToolPopovers,
     handleUndo,
     handleRedo,
+    pushUndo,
     handleDeleteSelected,
+    handleDuplicateSelected,
+    handleAlignSelected,
+    handleAdjustSelectedFontSize,
+    handleToggleSelectedBold,
+    handleNudgeSelected,
+    handleTransformSelected,
+    handleZoomStep,
+    handleResetZoom,
+    handleCreateNewPage,
+    handleSwitchPage,
+    handleToggleDraftLive,
+    handleCopyShareLink,
+    handleToggleTimer,
+    handleStartPresentation,
+    handleOpenSubBoard,
+    toggleVoiceRecording,
+    syncSingleBoardToDrive,
+    createSnapshot,
+    commitViewport,
+    navigate,
     handleFilesAdded,
     focusOnNode,
+    fitToScreen,
+    showToast,
   ]);
 
   if (!ready) {
@@ -1407,24 +2226,28 @@ export function App() {
           {/* Top Document Bar */}
           <div className="h-12 px-3 flex items-center justify-between gap-2 border-b border-slate-500/15">
             <div className="flex items-center gap-2 min-w-0">
-              <button
-                onClick={() => {
-                  void commitViewport();
-                  navigate({ view: 'home', folderId: 'recent' });
-                }}
-                className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center gap-1.5 text-xs font-semibold"
-                title="Back to Documents Home"
-              >
-                <AtlasIconMark size={22} />
-              </button>
+              <ToolTooltip label="Back to Documents Home" shortcut="Alt+H" position="bottom" align="start">
+                <button
+                  onClick={() => {
+                    void commitViewport();
+                    navigate({ view: 'home', folderId: 'recent' });
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center gap-1.5 text-xs font-semibold"
+                  aria-label="Back to Documents Home"
+                >
+                  <AtlasIconMark size={22} />
+                </button>
+              </ToolTooltip>
 
-              <button
-                onClick={() => setShowShapeDrawer((v) => !v)}
-                className={`p-1.5 rounded-lg ${showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'}`}
-                title="Toggle Shapes & Media Panel"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Toggle Shapes Selector" shortcut="S" position="bottom" align="start">
+                <button
+                  onClick={() => setShowShapeDrawer((v) => !v)}
+                  className={`p-1.5 rounded-lg ${showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'}`}
+                  aria-label="Toggle Shapes & Media Panel"
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               {editingDocTitle && activeBoard ? (
                 <input
@@ -1445,100 +2268,98 @@ export function App() {
                   className="px-2 py-0.5 rounded border border-sky-400 bg-transparent text-sm font-bold outline-none"
                 />
               ) : (
-                <button
-                  onClick={() => {
-                    if (!activeBoard) return;
-                    setDocTitleDraft(activeBoard.title);
-                    setEditingDocTitle(true);
-                  }}
-                  className="font-bold text-sm truncate hover:underline max-w-[180px]"
-                  title="Click to rename document"
-                >
-                  {activeBoard?.title ?? 'Untitled'}
-                </button>
+                <ToolTooltip label="Rename Document" shortcut="F2" position="bottom">
+                  <button
+                    onClick={() => {
+                      if (!activeBoard) return;
+                      setDocTitleDraft(activeBoard.title);
+                      setEditingDocTitle(true);
+                    }}
+                    className="font-bold text-sm truncate hover:underline max-w-[180px]"
+                  >
+                    {activeBoard?.title ?? 'Untitled'}
+                  </button>
+                </ToolTooltip>
               )}
 
               {/* Lucidchart Draft / Live Status Pill */}
-              <button
-                onClick={async () => {
-                  if (!activeBoard) return;
-                  const updated = { ...activeBoard, shared: !activeBoard.shared, updatedAt: Date.now() };
-                  await dbStore.saveBoard(updated);
-                  setAllBoards((p) => p.map((b) => (b.id === updated.id ? updated : b)));
-                  if (updated.shared) {
-                    const ok = await publishBoardToCloud({
-                      board: updated,
-                      nodes: boardNodes,
-                      connectors: boardConnectors,
-                      strokes: boardStrokes,
-                      comments: boardComments,
-                      updatedAt: Date.now(),
-                    });
-                    setCloudSynced(ok);
-                    showToast('Board is Live for collaborators');
-                  } else {
-                    showToast('Switched to Draft');
-                  }
-                }}
-                className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
-                  activeBoard?.shared
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                    : darkTheme
-                      ? 'bg-[#2B2D31] border-[#3F424B] text-slate-300'
-                      : 'bg-[#F2F3F5] border-[#DFE3E8] text-[#4B5563]'
-                }`}
-                title="Toggle Draft / Live Collaboration Status"
-              >
-                <span className={`w-2 h-2 rounded-full ${activeBoard?.shared ? 'bg-emerald-500' : 'bg-[#635DFF]'}`} />
-                {activeBoard?.shared ? 'Live' : 'Draft'}
-              </button>
+              <ToolTooltip label="Toggle Draft / Live Status" shortcut="Alt+L" position="bottom">
+                <button
+                  onClick={() => void handleToggleDraftLive()}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                    activeBoard?.shared
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                      : darkTheme
+                        ? 'bg-[#2B2D31] border-[#3F424B] text-slate-300'
+                        : 'bg-[#F2F3F5] border-[#DFE3E8] text-[#4B5563]'
+                  }`}
+                >
+                  <span className={`w-2 h-2 rounded-full ${activeBoard?.shared ? 'bg-emerald-500' : 'bg-[#635DFF]'}`} />
+                  {activeBoard?.shared ? 'Live' : 'Draft'}
+                </button>
+              </ToolTooltip>
 
               {/* Hamburger Menu */}
               <div className="relative">
-                <button
-                  onClick={() => setShowBurgerMenu((v) => !v)}
-                  className="p-1.5 rounded-lg hover:bg-slate-500/15"
-                  title="Board Menu"
-                >
-                  <Menu className="w-4 h-4" />
-                </button>
+                <ToolTooltip label="Board Menu" shortcut="Alt+M" position="bottom" disabled={showBurgerMenu}>
+                  <button
+                    onClick={() => setShowBurgerMenu((v) => !v)}
+                    className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                    aria-label="Board Menu"
+                  >
+                    <Menu className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
                 {showBurgerMenu && (
-                  <div className="absolute left-0 mt-1.5 w-56 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
+                  <div className="absolute left-0 mt-1.5 w-64 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowSearch(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <Search className="w-3.5 h-3.5 text-[#282C33]" /> Find on Canvas (Ctrl+F)
+                      <span className="flex items-center gap-2"><Search className="w-3.5 h-3.5 text-[#282C33]" /> Find on Canvas</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Ctrl+F</kbd>
                     </button>
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowBacklinks((v) => !v); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <Link2 className="w-3.5 h-3.5 text-[#AB4200]" /> {showBacklinks ? 'Hide Backlinks Panel' : 'Backlinks Panel'}
+                      <span className="flex items-center gap-2"><Link2 className="w-3.5 h-3.5 text-[#AB4200]" /> {showBacklinks ? 'Hide Backlinks Panel' : 'Backlinks Panel'}</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+B</kbd>
                     </button>
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowTemplates(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <LayoutGrid className="w-3.5 h-3.5 text-[#FA7811]" /> Templates Library
+                      <span className="flex items-center gap-2"><LayoutGrid className="w-3.5 h-3.5 text-[#FA7811]" /> Templates Library</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+T</kbd>
                     </button>
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowSnapshots(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <History className="w-3.5 h-3.5 text-[#635DFF]" /> Version History
+                      <span className="flex items-center gap-2"><History className="w-3.5 h-3.5 text-[#635DFF]" /> Version History</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+V</kbd>
                     </button>
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowExport(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <FileText className="w-3.5 h-3.5 text-emerald-600" /> Export (.atlas, PNG, PDF, MD)
+                      <span className="flex items-center gap-2"><FileText className="w-3.5 h-3.5 text-emerald-600" /> Export (.atlas, PNG, PDF)</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+E</kbd>
                     </button>
                     <button
                       onClick={() => { closeAllToolPopovers(); setShowBoardSettings(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <Settings className="w-3.5 h-3.5 text-[#282C33]" /> Board Settings
+                      <span className="flex items-center gap-2"><Settings className="w-3.5 h-3.5 text-[#282C33]" /> Board Settings</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Ctrl+,</kbd>
+                    </button>
+                    <button
+                      onClick={() => { closeAllToolPopovers(); setShowHelpModal(true); }}
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2"><HelpCircle className="w-3.5 h-3.5 text-[#2888FA]" /> Keyboard Shortcuts</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">?</kbd>
                     </button>
                     <hr className="my-1 border-[#F2F3F5]" />
                     <button
@@ -1546,9 +2367,10 @@ export function App() {
                         closeAllToolPopovers();
                         navigate({ view: 'home', folderId: 'recent' });
                       }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
+                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between gap-2"
                     >
-                      <ArrowLeft className="w-3.5 h-3.5" /> Back to Documents Home
+                      <span className="flex items-center gap-2"><ArrowLeft className="w-3.5 h-3.5" /> Back to Documents Home</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+H</kbd>
                     </button>
                   </div>
                 )}
@@ -1556,18 +2378,19 @@ export function App() {
 
               {/* Silent Google Drive Sync Indicator (only when signed in via Google Drive) */}
               {driveConnected && (
-                <button
-                  onClick={() => {
-                    if (activeBoard) void syncSingleBoardToDrive(activeBoard);
-                  }}
-                  className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
-                  title="Save board to Google Drive AtlasBoard/ folder"
-                >
-                  <Cloud className={`w-4 h-4 text-[#2888FA] ${driveSyncing ? 'animate-pulse' : ''}`} />
-                  <span className="hidden lg:inline">
-                    {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : 'Save to Drive'}
-                  </span>
-                </button>
+                <ToolTooltip label="Save to Google Drive AtlasBoard/" shortcut="Ctrl+S" position="bottom">
+                  <button
+                    onClick={() => {
+                      if (activeBoard) void syncSingleBoardToDrive(activeBoard);
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
+                  >
+                    <Cloud className={`w-4 h-4 text-[#2888FA] ${driveSyncing ? 'animate-pulse' : ''}`} />
+                    <span className="hidden lg:inline">
+                      {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : 'Save to Drive'}
+                    </span>
+                  </button>
+                </ToolTooltip>
               )}
             </div>
 
@@ -1575,33 +2398,34 @@ export function App() {
             <div className="flex items-center gap-1.5 text-xs">
               {/* Miro Facilitation & Reactions Bar */}
               <div className="relative">
-                <button
-                  onClick={() => setShowFacilitationPopover((v) => !v)}
-                  className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-medium transition-colors ${
-                    collabTimer.running || votingActive || toolMode === 'LASER'
-                      ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
-                      : darkTheme
-                        ? 'border-[#3F424B] hover:bg-[#2B2D31]'
-                        : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
-                  }`}
-                  title="Reactions, Timer, Voting & Laser Pointer"
-                >
-                  <Smile className="w-4 h-4 text-[#FA7811]" />
-                  {collabTimer.running ? (
-                    <span className="font-mono font-bold text-[11px]">
-                      {Math.floor(collabTimer.remainingSec / 60)}:{String(collabTimer.remainingSec % 60).padStart(2, '0')}
-                    </span>
-                  ) : votingActive ? (
-                    <span className="text-[11px] font-bold">Voting ON</span>
-                  ) : (
-                    <span className="hidden xl:inline">React</span>
-                  )}
-                </button>
+                <ToolTooltip label="Reactions, Timer, Voting & Laser" shortcut="Q" position="bottom" disabled={showFacilitationPopover}>
+                  <button
+                    onClick={() => setShowFacilitationPopover((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-medium transition-colors ${
+                      collabTimer.running || votingActive || toolMode === 'LASER'
+                        ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
+                        : darkTheme
+                          ? 'border-[#3F424B] hover:bg-[#2B2D31]'
+                          : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+                    }`}
+                  >
+                    <Smile className="w-4 h-4 text-[#FA7811]" />
+                    {collabTimer.running ? (
+                      <span className="font-mono font-bold text-[11px]">
+                        {Math.floor(collabTimer.remainingSec / 60)}:{String(collabTimer.remainingSec % 60).padStart(2, '0')}
+                      </span>
+                    ) : votingActive ? (
+                      <span className="text-[11px] font-bold">Voting ON</span>
+                    ) : (
+                      <span className="hidden xl:inline">React</span>
+                    )}
+                  </button>
+                </ToolTooltip>
 
                 {showFacilitationPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute right-0 mt-1.5 w-72 rounded-2xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-3.5 z-50 space-y-3"
+                    className="absolute right-0 mt-1.5 w-76 rounded-2xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-3.5 z-50 space-y-3"
                   >
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold">Live Facilitation &amp; Reactions</span>
@@ -1611,28 +2435,28 @@ export function App() {
                     </div>
                     <div className="grid grid-cols-6 gap-1">
                       {MIRO_REACTIONS.map((rx) => (
-                        <button
-                          key={rx.label}
-                          onClick={() => {
-                            const ev: EmojiReactionEvent = {
-                              id: uid(),
-                              emoji: rx.emoji,
-                              label: rx.label,
-                              senderName: currentUser.name.split(' ')[0],
-                              xPercent: 25 + Math.random() * 50,
-                              createdAt: Date.now(),
-                            };
-                            setReactions((p) => [...p.slice(-12), ev]);
-                            window.setTimeout(() => {
-                              setReactions((p) => p.filter((x) => x.id !== ev.id));
-                            }, 2600);
-                            collabSessionRef.current?.sendReaction(ev);
-                          }}
-                          className="py-1.5 rounded-lg hover:bg-[#FAFBFC] text-xl flex items-center justify-center border border-transparent hover:border-[#DFE3E8]"
-                          title={rx.label}
-                        >
-                          {rx.emoji}
-                        </button>
+                        <ToolTooltip key={rx.label} label={rx.label} position="top">
+                          <button
+                            onClick={() => {
+                              const ev: EmojiReactionEvent = {
+                                id: uid(),
+                                emoji: rx.emoji,
+                                label: rx.label,
+                                senderName: currentUser.name.split(' ')[0],
+                                xPercent: 25 + Math.random() * 50,
+                                createdAt: Date.now(),
+                              };
+                              setReactions((p) => [...p.slice(-12), ev]);
+                              window.setTimeout(() => {
+                                setReactions((p) => p.filter((x) => x.id !== ev.id));
+                              }, 2600);
+                              collabSessionRef.current?.sendReaction(ev);
+                            }}
+                            className="w-full py-1.5 rounded-lg hover:bg-[#FAFBFC] text-xl flex items-center justify-center border border-transparent hover:border-[#DFE3E8]"
+                          >
+                            {rx.emoji}
+                          </button>
+                        </ToolTooltip>
                       ))}
                     </div>
                     <hr className="border-[#F2F3F5]" />
@@ -1642,47 +2466,40 @@ export function App() {
                           setToolMode(toolMode === 'LASER' ? 'SELECT' : 'LASER');
                           setShowFacilitationPopover(false);
                         }}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
                           toolMode === 'LASER' ? 'bg-rose-50 border-rose-300 text-rose-600' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
                         }`}
                       >
-                        <Flame className="w-3.5 h-3.5 text-rose-500" /> Laser Pointer
+                        <span className="flex items-center gap-1"><Flame className="w-3.5 h-3.5 text-rose-500" /> Laser</span>
+                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">L</kbd>
                       </button>
                       <button
                         onClick={() => setVotingActive((v) => !v)}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
                           votingActive ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
                         }`}
                       >
-                        <Vote className="w-3.5 h-3.5 text-[#FA7811]" /> {votingActive ? 'End Voting' : 'Dot Voting'}
+                        <span className="flex items-center gap-1"><Vote className="w-3.5 h-3.5 text-[#FA7811]" /> {votingActive ? 'End Vote' : 'Voting'}</span>
+                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Shift+V</kbd>
                       </button>
                       <button
-                        onClick={() => {
-                          const next: CollabTimerState = collabTimer.running
-                            ? { ...collabTimer, running: false, updatedAt: Date.now() }
-                            : {
-                                running: true,
-                                durationSec: 300,
-                                remainingSec: collabTimer.remainingSec > 0 ? collabTimer.remainingSec : 300,
-                                updatedAt: Date.now(),
-                              };
-                          setCollabTimer(next);
-                          collabSessionRef.current?.sendTimer(next);
-                        }}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center gap-1.5 ${
+                        onClick={handleToggleTimer}
+                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
                           collabTimer.running ? 'bg-blue-50 border-[#2888FA] text-[#2888FA]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
                         }`}
                       >
-                        <Timer className="w-3.5 h-3.5 text-[#2888FA]" /> {collabTimer.running ? 'Pause 5m' : 'Start 5m Timer'}
+                        <span className="flex items-center gap-1"><Timer className="w-3.5 h-3.5 text-[#2888FA]" /> {collabTimer.running ? 'Pause' : '5m Timer'}</span>
+                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Alt+5</kbd>
                       </button>
                       <button
                         onClick={() => {
                           setShowBoardNotes((v) => !v);
                           setShowFacilitationPopover(false);
                         }}
-                        className="px-2.5 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] font-medium flex items-center gap-1.5"
+                        className="px-2.5 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] font-medium flex items-center justify-between gap-1"
                       >
-                        <FileText className="w-3.5 h-3.5 text-[#635DFF]" /> Board Notes
+                        <span className="flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-[#635DFF]" /> Notes</span>
+                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Alt+W</kbd>
                       </button>
                     </div>
                   </div>
@@ -1690,84 +2507,79 @@ export function App() {
               </div>
 
               {/* Active Peers & Cursor Toggle */}
-              <button
-                onClick={() => setShowRemoteCursors((v) => !v)}
-                className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold ${
-                  showRemoteCursors ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 opacity-70'
-                }`}
-                title="Toggle Collaborator Cursors"
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>{peerCount}</span>
-                <Eye className="w-3 h-3" />
-              </button>
+              <ToolTooltip label="Toggle Collaborator Cursors" shortcut="Shift+U" position="bottom">
+                <button
+                  onClick={() => setShowRemoteCursors((v) => !v)}
+                  className={`hidden md:inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border text-[11px] font-semibold ${
+                    showRemoteCursors ? 'border-emerald-200 bg-emerald-50 text-emerald-700' : 'border-slate-300 opacity-70'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>{peerCount}</span>
+                  <Eye className="w-3 h-3" />
+                </button>
+              </ToolTooltip>
 
               {/* Google Avatar */}
-              {currentUser.picture ? (
-                <img
-                  src={currentUser.picture}
-                  alt={currentUser.name}
-                  className="w-7 h-7 rounded-full object-cover border border-[#DFE3E8] ml-0.5"
-                  title={`${currentUser.name} (${currentUser.email})`}
-                />
-              ) : (
-                <span
-                  style={{ backgroundColor: currentUser.avatarColor }}
-                  className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center ml-0.5"
-                  title={`${currentUser.name} (${currentUser.email})`}
+              <ToolTooltip label={`${currentUser.name} (${currentUser.email})`} position="bottom">
+                {currentUser.picture ? (
+                  <img
+                    src={currentUser.picture}
+                    alt={currentUser.name}
+                    className="w-7 h-7 rounded-full object-cover border border-[#DFE3E8] ml-0.5"
+                  />
+                ) : (
+                  <span
+                    style={{ backgroundColor: currentUser.avatarColor }}
+                    className="w-7 h-7 rounded-full text-white text-[11px] font-bold flex items-center justify-center ml-0.5"
+                  >
+                    {userInitials}
+                  </span>
+                )}
+              </ToolTooltip>
+
+              <ToolTooltip label="Present Slides" shortcut="F5" position="bottom">
+                <button
+                  onClick={handleStartPresentation}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                  aria-label="Present"
                 >
-                  {userInitials}
-                </span>
-              )}
+                  <Presentation className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
-              <button
-                onClick={() => {
-                  const ordered = [...boardNodes].sort(
-                    (a, b) => (a.slideOrder ?? 9999) - (b.slideOrder ?? 9999) || a.y - b.y || a.x - b.x
-                  );
-                  if (!ordered.length) return;
-                  setPresentationSlideIds(ordered.map((n) => n.id));
-                  setPresentationIndex(0);
-                  setPresentationActive(true);
-                  focusOnNode(ordered[0], 1.15);
-                }}
-                className="p-1.5 rounded-lg hover:bg-slate-500/15"
-                title="Present"
-              >
-                <Presentation className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Share & Collaborators" shortcut="Alt+S" position="bottom">
+                <button
+                  onClick={() => setShowShareDialog(true)}
+                  className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
+                >
+                  <span>Share</span>
+                </button>
+              </ToolTooltip>
 
-              <button
-                onClick={() => setShowShareDialog(true)}
-                className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
-              >
-                <span>Share</span>
-              </button>
+              <ToolTooltip label="Copy Share Link" shortcut="Ctrl+Shift+C" position="bottom" align="end">
+                <button
+                  onClick={handleCopyShareLink}
+                  className="p-1.5 rounded-lg border border-[#CED4DB] hover:bg-slate-500/15"
+                  aria-label="Copy Share Link"
+                >
+                  <Link2 className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
-              <button
-                onClick={() => {
-                  if (!activeBoard) return;
-                  const shareUrl = `${window.location.origin}/#/document/${activeBoard.id}?share=1`;
-                  void navigator.clipboard?.writeText(shareUrl);
-                  showToast('Shareable board link copied');
-                }}
-                className="p-1.5 rounded-lg border border-[#CED4DB] hover:bg-slate-500/15"
-                title="Copy Share Link"
-              >
-                <Link2 className="w-4 h-4" />
-              </button>
-
-              <button
-                onClick={() => {
-                  clearSession();
-                  setCurrentUser(null);
-                  navigate({ view: 'login' });
-                }}
-                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500"
-                title="Log out"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Log out" shortcut="Alt+Q" position="bottom" align="end">
+                <button
+                  onClick={() => {
+                    clearSession();
+                    setCurrentUser(null);
+                    navigate({ view: 'login' });
+                  }}
+                  className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500"
+                  aria-label="Log out"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
             </div>
           </div>
 
@@ -1797,88 +2609,100 @@ export function App() {
         {!presentationActive && (
           <div className="flex h-full shrink-0 z-40">
             <div className={`w-12 border-r py-2 flex flex-col items-center gap-1 relative ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-              <button
-                onClick={() => {
-                  closeAllToolPopovers();
-                  setShowSearch(true);
-                }}
-                className="w-9 h-9 rounded-lg bg-[#282C33] text-white flex items-center justify-center shadow-xs"
-                title="Search Board (Ctrl+F)"
-              >
-                <Search className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Search Board" shortcut="Ctrl+F /" position="right">
+                <button
+                  onClick={() => {
+                    closeAllToolPopovers();
+                    setShowSearch(true);
+                  }}
+                  className="w-9 h-9 rounded-lg bg-[#282C33] text-white flex items-center justify-center shadow-xs"
+                  aria-label="Search Board (Ctrl+F)"
+                >
+                  <Search className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               <hr className="w-7 border-slate-500/20 my-0.5" />
 
               {/* Select / Move */}
-              <button
-                onClick={() => {
-                  closeAllToolPopovers();
-                  setToolMode('SELECT');
-                }}
-                title="Left-Click Drag: Move Board · Right-Click: Select"
-                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                  toolMode === 'SELECT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                }`}
-              >
-                <MousePointer2 className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Left-Click Move · Right-Click Select" shortcut="V" position="right">
+                <button
+                  onClick={() => {
+                    closeAllToolPopovers();
+                    setPendingPlacement(null);
+                    setToolMode('SELECT');
+                  }}
+                  aria-label="Left-Click Drag: Move Board · Right-Click: Select"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    toolMode === 'SELECT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <MousePointer2 className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               {/* Sticky Note Selector */}
-              <button
-                onClick={() => {
-                  const next = !showStickyPopover;
-                  closeAllToolPopovers();
-                  setShowStickyPopover(next);
-                }}
-                title="Sticky Notes Selector"
-                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                  showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
-                }`}
-              >
-                <StickyNote className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Sticky Notes Selector" shortcut="N / Shift+N" position="right" disabled={showStickyPopover}>
+                <button
+                  onClick={() => {
+                    const next = !showStickyPopover;
+                    closeAllToolPopovers();
+                    setShowStickyPopover(next);
+                  }}
+                  aria-label="Sticky Notes Selector"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <StickyNote className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               {/* Shapes Selector */}
-              <button
-                onClick={() => {
-                  const next = !showShapeDrawer;
-                  closeAllToolPopovers();
-                  setShowShapeDrawer(next);
-                }}
-                title="Shapes Selector"
-                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                  showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                }`}
-              >
-                <LayoutGrid className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Shapes Selector" shortcut="S" position="right" disabled={showShapeDrawer}>
+                <button
+                  onClick={() => {
+                    const next = !showShapeDrawer;
+                    closeAllToolPopovers();
+                    setShowShapeDrawer(next);
+                  }}
+                  aria-label="Shapes Selector"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <LayoutGrid className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               {/* Text Selector (does NOT insert automatically; opens preset selector) */}
               <div className="relative">
-                <button
-                  onClick={() => {
-                    const next = !showTextPopover;
-                    closeAllToolPopovers();
-                    setShowTextPopover(next);
-                  }}
-                  title="Text Style Selector (T)"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showTextPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <Type className="w-4 h-4" />
-                </button>
+                <ToolTooltip label="Text Style Selector" shortcut="T / Shift+T" position="right" disabled={showTextPopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showTextPopover;
+                      closeAllToolPopovers();
+                      setShowTextPopover(next);
+                    }}
+                    aria-label="Text Style Selector (T)"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showTextPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <Type className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
                 {showTextPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                    className="absolute left-12 top-0 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
                   >
-                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                      Text Selector
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
+                      <span>Text Selector</span>
+                      <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">Shift+T</kbd>
                     </div>
                     {[
-                      { label: 'Heading', fontSize: 28, weight: 'bold' as const, w: 300, h: 68, sample: 'Heading' },
+                      { label: 'Heading', fontSize: 28, weight: 'bold' as const, w: 300, h: 68, sample: 'Heading', shortcut: 'T' },
                       { label: 'Subheading', fontSize: 20, weight: 'bold' as const, w: 260, h: 58, sample: 'Subheading' },
                       { label: 'Body Text', fontSize: 15, weight: 'normal' as const, w: 240, h: 54, sample: 'Body text' },
                       { label: 'Caption Note', fontSize: 12, weight: 'normal' as const, w: 200, h: 48, sample: 'Caption note' },
@@ -1900,12 +2724,17 @@ export function App() {
                             },
                           });
                         }}
-                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between"
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between gap-2"
                       >
                         <span style={{ fontSize: Math.min(16, preset.fontSize * 0.65), fontWeight: preset.weight }}>
                           {preset.label}
                         </span>
-                        <span className="text-[10px] text-[#6B7280]">{preset.fontSize}px</span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="text-[10px] text-[#6B7280]">{preset.fontSize}px</span>
+                          {preset.shortcut && (
+                            <kbd className="text-[10px] font-mono bg-[#F2F3F5] px-1.5 py-0.5 rounded">{preset.shortcut}</kbd>
+                          )}
+                        </span>
                       </button>
                     ))}
                   </div>
@@ -1914,41 +2743,43 @@ export function App() {
 
               {/* Connector Line Shape Selector (SVG Shapes Instead of Names) */}
               <div className="relative">
-                <button
-                  onClick={() => {
-                    const next = !showConnectorPopover;
-                    closeAllToolPopovers();
-                    setShowConnectorPopover(next);
-                  }}
-                  title="Connector Line Shape"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <ConnectorLineShapeIcon style={defaultConnectorStyle} className="w-5 h-4" />
-                </button>
+                <ToolTooltip label="Connector Line Shape" shortcut="A" position="right" disabled={showConnectorPopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showConnectorPopover;
+                      closeAllToolPopovers();
+                      setShowConnectorPopover(next);
+                    }}
+                    aria-label="Connector Line Shape"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <ConnectorLineShapeIcon style={defaultConnectorStyle} className="w-5 h-4" />
+                  </button>
+                </ToolTooltip>
                 {showConnectorPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
                     className="absolute left-12 top-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-2 gap-1.5"
                   >
                     {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
-                      <button
-                        key={st}
-                        onClick={() => {
-                          setDefaultConnectorStyle(st);
-                          closeAllToolPopovers();
-                          showToast('Drag any card port to connect');
-                        }}
-                        className={`py-2 px-2 rounded-lg flex items-center justify-center border ${
-                          defaultConnectorStyle === st
-                            ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]'
-                            : 'border-[#DFE3E8] hover:bg-[#FAFBFC] text-[#282C33]'
-                        }`}
-                        title="Select line shape"
-                      >
-                        <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
-                      </button>
+                      <ToolTooltip key={st} label="Select line shape" shortcut="A">
+                        <button
+                          onClick={() => {
+                            setDefaultConnectorStyle(st);
+                            closeAllToolPopovers();
+                            showToast('Drag any card port to connect');
+                          }}
+                          className={`w-full py-2 px-2 rounded-lg flex items-center justify-center border ${
+                            defaultConnectorStyle === st
+                              ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]'
+                              : 'border-[#DFE3E8] hover:bg-[#FAFBFC] text-[#282C33]'
+                          }`}
+                        >
+                          <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
+                        </button>
+                      </ToolTooltip>
                     ))}
                   </div>
                 )}
@@ -1956,29 +2787,32 @@ export function App() {
 
               {/* Frame Selector */}
               <div className="relative">
-                <button
-                  onClick={() => {
-                    const next = !showFramePopover;
-                    closeAllToolPopovers();
-                    setShowFramePopover(next);
-                  }}
-                  title="Frame Selector"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showFramePopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <FolderPlus className="w-4 h-4" />
-                </button>
+                <ToolTooltip label="Frame Selector" shortcut="F / Shift+F" position="right" disabled={showFramePopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showFramePopover;
+                      closeAllToolPopovers();
+                      setShowFramePopover(next);
+                    }}
+                    aria-label="Frame Selector"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showFramePopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <FolderPlus className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
                 {showFramePopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                    className="absolute left-12 top-0 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
                   >
-                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                      Frame Selector
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
+                      <span>Frame Selector</span>
+                      <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">Shift+F</kbd>
                     </div>
                     {[
-                      { label: 'Section Frame (16:9)', w: 420, h: 240 },
+                      { label: 'Section Frame (16:9)', w: 420, h: 240, shortcut: 'F' },
                       { label: 'Sub-Board Container', w: 320, h: 190 },
                       { label: 'Mobile Screen Frame', w: 220, h: 380 },
                     ].map((fp) => (
@@ -1999,9 +2833,12 @@ export function App() {
                             },
                           });
                         }}
-                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED]"
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between gap-2"
                       >
-                        {fp.label}
+                        <span>{fp.label}</span>
+                        {fp.shortcut && (
+                          <kbd className="text-[10px] font-mono bg-[#F2F3F5] px-1.5 py-0.5 rounded">{fp.shortcut}</kbd>
+                        )}
                       </button>
                     ))}
                   </div>
@@ -2010,26 +2847,29 @@ export function App() {
 
               {/* Cards & Media Selector (Note Card / Code Block / Image / Paste / PDF / Voice) */}
               <div className="relative">
-                <button
-                  onClick={() => {
-                    const next = !showMediaPopover;
-                    closeAllToolPopovers();
-                    setShowMediaPopover(next);
-                  }}
-                  title="Insert Cards & Media"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showMediaPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  <ImagePlus className="w-4 h-4" />
-                </button>
+                <ToolTooltip label="Insert Cards & Media" shortcut="I" position="right" disabled={showMediaPopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showMediaPopover;
+                      closeAllToolPopovers();
+                      setShowMediaPopover(next);
+                    }}
+                    aria-label="Insert Cards & Media"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      showMediaPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    <ImagePlus className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
                 {showMediaPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                    className="absolute left-12 top-0 z-50 w-60 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
                   >
-                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                      Cards &amp; Media
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280] flex items-center justify-between">
+                      <span>Cards &amp; Media</span>
+                      <kbd className="text-[9.5px] font-mono bg-[#F2F3F5] px-1 rounded">I</kbd>
                     </div>
                     <button
                       onClick={() => {
@@ -2046,9 +2886,10 @@ export function App() {
                           },
                         });
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <StickyNote className="w-3.5 h-3.5 text-[#FA7811]" /> Note Card
+                      <span className="flex items-center gap-2"><StickyNote className="w-3.5 h-3.5 text-[#FA7811]" /> Note Card</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+N</kbd>
                     </button>
                     <button
                       onClick={() => {
@@ -2065,45 +2906,50 @@ export function App() {
                           },
                         });
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <Code2 className="w-3.5 h-3.5 text-[#635DFF]" /> Code Block
+                      <span className="flex items-center gap-2"><Code2 className="w-3.5 h-3.5 text-[#635DFF]" /> Code Block</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+C</kbd>
                     </button>
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
                         imageInputRef.current?.click();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <ImagePlus className="w-3.5 h-3.5 text-[#2888FA]" /> Image / Screenshot
+                      <span className="flex items-center gap-2"><ImagePlus className="w-3.5 h-3.5 text-[#2888FA]" /> Image / Screenshot</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+I</kbd>
                     </button>
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
                         void handlePasteClipboardImage();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <ClipboardPaste className="w-3.5 h-3.5 text-slate-500" /> Paste Clipboard Image
+                      <span className="flex items-center gap-2"><ClipboardPaste className="w-3.5 h-3.5 text-slate-500" /> Paste Image</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Ctrl+V</kbd>
                     </button>
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
                         pdfInputRef.current?.click();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <FileText className="w-3.5 h-3.5 text-rose-500" /> Embed PDF
+                      <span className="flex items-center gap-2"><FileText className="w-3.5 h-3.5 text-rose-500" /> Embed PDF</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Shift+D</kbd>
                     </button>
                     <button
                       onClick={() => {
                         closeAllToolPopovers();
                         void toggleVoiceRecording();
                       }}
-                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
                     >
-                      <Mic className="w-3.5 h-3.5 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}
+                      <span className="flex items-center gap-2"><Mic className="w-3.5 h-3.5 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}</span>
+                      <kbd className="text-[10px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1.5 py-0.5 rounded">Alt+R</kbd>
                     </button>
                   </div>
                 )}
@@ -2111,31 +2957,33 @@ export function App() {
 
               {/* ONE Pen Button (opens Pen / Highlighter / Eraser / Ink Colors selector) */}
               <div className="relative">
-                <button
-                  onClick={() => {
-                    const next = !showPenPopover;
-                    closeAllToolPopovers();
-                    setShowPenPopover(next);
-                  }}
-                  title="Pen / Highlighter / Eraser (P)"
-                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'ERASER' || showPenPopover
-                      ? 'bg-[#FFF7ED] text-[#CC4E00]'
-                      : 'hover:bg-slate-500/15'
-                  }`}
-                >
-                  {toolMode === 'HIGHLIGHTER' ? (
-                    <Highlighter className="w-4 h-4" />
-                  ) : toolMode === 'ERASER' ? (
-                    <Eraser className="w-4 h-4" />
-                  ) : (
-                    <PenTool className="w-4 h-4" />
-                  )}
-                </button>
+                <ToolTooltip label="Pen / Mark / Eraser" shortcut="P / M / E" position="right" disabled={showPenPopover}>
+                  <button
+                    onClick={() => {
+                      const next = !showPenPopover;
+                      closeAllToolPopovers();
+                      setShowPenPopover(next);
+                    }}
+                    aria-label="Pen / Highlighter / Eraser (P)"
+                    className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                      toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'ERASER' || showPenPopover
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
+                    }`}
+                  >
+                    {toolMode === 'HIGHLIGHTER' ? (
+                      <Highlighter className="w-4 h-4" />
+                    ) : toolMode === 'ERASER' ? (
+                      <Eraser className="w-4 h-4" />
+                    ) : (
+                      <PenTool className="w-4 h-4" />
+                    )}
+                  </button>
+                </ToolTooltip>
                 {showPenPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
+                    className="absolute left-12 top-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-bold">Drawing Tools</span>
@@ -2144,53 +2992,60 @@ export function App() {
                       </button>
                     </div>
                     <div className="grid grid-cols-3 gap-1">
-                      <button
-                        onClick={() => {
-                          setToolMode('PEN');
-                          closeAllToolPopovers();
-                        }}
-                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                          toolMode === 'PEN' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                        }`}
-                      >
-                        <PenTool className="w-3.5 h-3.5" /> Pen
-                      </button>
-                      <button
-                        onClick={() => {
-                          setToolMode('HIGHLIGHTER');
-                          closeAllToolPopovers();
-                        }}
-                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                          toolMode === 'HIGHLIGHTER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                        }`}
-                      >
-                        <Highlighter className="w-3.5 h-3.5" /> Mark
-                      </button>
-                      <button
-                        onClick={() => {
-                          setToolMode('ERASER');
-                          closeAllToolPopovers();
-                        }}
-                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
-                          toolMode === 'ERASER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
-                        }`}
-                      >
-                        <Eraser className="w-3.5 h-3.5" /> Erase
-                      </button>
+                      <ToolTooltip label="Pen" shortcut="P">
+                        <button
+                          onClick={() => {
+                            setToolMode('PEN');
+                            closeAllToolPopovers();
+                          }}
+                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                            toolMode === 'PEN' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                          }`}
+                        >
+                          <PenTool className="w-3.5 h-3.5" /> Pen (P)
+                        </button>
+                      </ToolTooltip>
+                      <ToolTooltip label="Highlighter" shortcut="M">
+                        <button
+                          onClick={() => {
+                            setToolMode('HIGHLIGHTER');
+                            closeAllToolPopovers();
+                          }}
+                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                            toolMode === 'HIGHLIGHTER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                          }`}
+                        >
+                          <Highlighter className="w-3.5 h-3.5" /> Mark (M)
+                        </button>
+                      </ToolTooltip>
+                      <ToolTooltip label="Eraser" shortcut="E">
+                        <button
+                          onClick={() => {
+                            setToolMode('ERASER');
+                            closeAllToolPopovers();
+                          }}
+                          className={`w-full py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                            toolMode === 'ERASER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                          }`}
+                        >
+                          <Eraser className="w-3.5 h-3.5" /> Erase (E)
+                        </button>
+                      </ToolTooltip>
                     </div>
                     <div className="grid grid-cols-4 gap-1.5 pt-1">
                       {CARD_PALETTE.map((c) => (
-                        <button
-                          key={c.hex}
-                          onClick={() => {
-                            setPenColor(c.hex);
-                            if (toolMode !== 'HIGHLIGHTER') setToolMode('PEN');
-                            closeAllToolPopovers();
-                          }}
-                          style={{ backgroundColor: c.hex }}
-                          className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
-                          title={c.name}
-                        />
+                        <ToolTooltip key={c.hex} label={c.name}>
+                          <button
+                            onClick={() => {
+                              setPenColor(c.hex);
+                              if (toolMode !== 'HIGHLIGHTER') setToolMode('PEN');
+                              closeAllToolPopovers();
+                            }}
+                            style={{ backgroundColor: c.hex }}
+                            className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
+                            aria-label={c.name}
+                          />
+                        </ToolTooltip>
                       ))}
                     </div>
                     {boardStrokes.length > 0 && (
@@ -2210,32 +3065,37 @@ export function App() {
               </div>
 
               {/* Pin Comment */}
-              <button
-                onClick={() => {
-                  closeAllToolPopovers();
-                  setToolMode('COMMENT');
-                }}
-                title="Pin Comment (C)"
-                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                  toolMode === 'COMMENT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                }`}
-              >
-                <MessageSquare className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Pin Comment" shortcut="C" position="right">
+                <button
+                  onClick={() => {
+                    closeAllToolPopovers();
+                    setPendingPlacement(null);
+                    setToolMode('COMMENT');
+                  }}
+                  aria-label="Pin Comment (C)"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    toolMode === 'COMMENT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <MessageSquare className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
-              <button
-                onClick={() => {
-                  const next = !showShapeDrawer;
-                  closeAllToolPopovers();
-                  setShowShapeDrawer(next);
-                }}
-                className={`mt-auto w-9 h-9 rounded-lg flex items-center justify-center ${
-                  showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
-                }`}
-                title="Toggle Shapes Selector"
-              >
-                <PanelLeft className="w-4 h-4" />
-              </button>
+              <ToolTooltip label="Toggle Shapes Panel" shortcut="S" position="right" className="mt-auto" disabled={showShapeDrawer}>
+                <button
+                  onClick={() => {
+                    const next = !showShapeDrawer;
+                    closeAllToolPopovers();
+                    setShowShapeDrawer(next);
+                  }}
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                  aria-label="Toggle Shapes Selector"
+                >
+                  <PanelLeft className="w-4 h-4" />
+                </button>
+              </ToolTooltip>
 
               {showStickyPopover && (
                 <MiroStickyPopover
@@ -2286,37 +3146,40 @@ export function App() {
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
                   {SHAPE_LIBRARY.map((s) => (
-                    <button
-                      key={s.kind}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData(
-                          'application/atlasboard-shape',
-                          JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
-                        );
-                      }}
-                      onClick={() => {
-                        closeAllToolPopovers();
-                        setPendingPlacement({
-                          label: s.label,
-                          partial: {
-                            type: 'SHAPE',
-                            title: s.label,
-                            shapeKind: s.kind,
-                            colorHex: '#2888FA',
-                            width: s.kind === 'DIAMOND' ? 160 : 175,
-                            height: s.kind === 'DIAMOND' ? 115 : 85,
-                          },
-                        });
-                      }}
-                      className={`px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing ${
-                        darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
-                      }`}
-                      title={`Drag or click to add ${s.label}`}
-                    >
-                      <span className="text-base leading-none">{s.glyph}</span>
-                      <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
-                    </button>
+                    <ToolTooltip key={s.kind} label={`Click or drag to place ${s.label}`} shortcut={s.shortcut}>
+                      <button
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData(
+                            'application/atlasboard-shape',
+                            JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
+                          );
+                        }}
+                        onClick={() => {
+                          closeAllToolPopovers();
+                          setPendingPlacement({
+                            label: s.label,
+                            partial: {
+                              type: 'SHAPE',
+                              title: s.label,
+                              shapeKind: s.kind,
+                              colorHex: '#2888FA',
+                              width: s.kind === 'DIAMOND' ? 160 : 175,
+                              height: s.kind === 'DIAMOND' ? 115 : 85,
+                            },
+                          });
+                        }}
+                        className={`w-full px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing relative ${
+                          darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+                        }`}
+                      >
+                        <span className="text-base leading-none">{s.glyph}</span>
+                        <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
+                        {s.shortcut && (
+                          <kbd className="text-[8.5px] font-mono opacity-65">{s.shortcut}</kbd>
+                        )}
+                      </button>
+                    </ToolTooltip>
                   ))}
                 </div>
               </div>
@@ -2519,62 +3382,12 @@ export function App() {
               await dbStore.saveStroke(stroke);
             }}
             onOpenEditor={setEditingNodeId}
-            onOpenSubBoard={async (frameNode) => {
-              if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
-                await openDocument(frameNode.subBoardId);
-                return;
-              }
-              const now = Date.now();
-              const sub: Board = {
-                id: uid(),
-                ownerId: currentUser.id,
-                title: frameNode.title || 'Sub-Board',
-                parentBoardId: activeBoardId,
-                parentNodeId: frameNode.id,
-                viewportX: 0,
-                viewportY: 0,
-                viewportZoom: 1,
-                createdAt: now,
-                updatedAt: now,
-              };
-              const updatedFrame = { ...frameNode, subBoardId: sub.id, updatedAt: now };
-              await dbStore.saveBoard(sub);
-              await dbStore.saveNode(updatedFrame);
-              setAllBoards((prev) => [...prev, sub]);
-              setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
-              setActiveBoardId(sub.id);
-              setPan({ x: 0, y: 0 });
-              setZoom(1);
-              navigate({ view: 'document', documentId: sub.id });
-            }}
+            onOpenSubBoard={handleOpenSubBoard}
             onOpenPdfFullscreen={setFullscreenPdfNodeId}
             onSpotlightToggle={(id) => setSpotlightNodeId((cur) => (cur === id ? null : id))}
             onOpenLinkPicker={setLinkPickerNodeId}
-            onDuplicateSelected={async () => {
-              const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
-              if (!sel.length) return;
-              pushUndo();
-              const now = Date.now();
-              const copies = sel.map((n) => ({ ...n, id: uid(), x: n.x + 32, y: n.y + 32, subBoardId: null, createdAt: now, updatedAt: now }));
-              setAllNodes((prev) => [...prev, ...copies]);
-              setSelectedNodeIds(new Set(copies.map((c) => c.id)));
-              await Promise.all(copies.map((c) => dbStore.saveNode(c)));
-            }}
-            onAlignSelected={async () => {
-              const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
-              if (sel.length < 2) return;
-              pushUndo();
-              const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
-              let cx = sel[0].x;
-              const aligned = sel.map((n) => {
-                const u = { ...n, x: Math.round(cx / 20) * 20, y: avgY, updatedAt: Date.now() };
-                cx += n.width + 32;
-                return u;
-              });
-              const map = new Map(aligned.map((n) => [n.id, n]));
-              setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
-              await Promise.all(aligned.map((n) => dbStore.saveNode(n)));
-            }}
+            onDuplicateSelected={handleDuplicateSelected}
+            onAlignSelected={handleAlignSelected}
             onDeleteSelected={() => void handleDeleteSelected()}
             onTransformSelected={(k) => void handleTransformSelected(k)}
             onCopyText={(t) => {
@@ -2651,28 +3464,8 @@ export function App() {
               await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
               broadcastCurrentBoard(updated);
             }}
-            onAdjustSelectedFontSize={async (delta) => {
-              if (selectedNodeIds.size === 0) return;
-              pushUndo();
-              const updated = boardNodes.map((n) =>
-                selectedNodeIds.has(n.id)
-                  ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
-                  : n,
-              );
-              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-            }}
-            onToggleSelectedBold={async () => {
-              if (selectedNodeIds.size === 0) return;
-              pushUndo();
-              const updated = boardNodes.map((n) =>
-                selectedNodeIds.has(n.id)
-                  ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
-                  : n,
-              );
-              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-            }}
+            onAdjustSelectedFontSize={handleAdjustSelectedFontSize}
+            onToggleSelectedBold={handleToggleSelectedBold}
           />
 
           {toast && (
@@ -2703,139 +3496,108 @@ export function App() {
       {/* Bottom Full-Width Bar: Page Tabs (left) + Undo/Redo + All Zoom Controls + Join ID + Help (right) */}
       {!presentationActive && (
         <footer className={`relative z-30 h-9 border-t px-3 flex items-center justify-between text-xs shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-          <div className="flex items-center gap-1 overflow-x-auto">
-            {documentPages.map((pg, idx) => {
-              const active = pg.id === activeBoardId;
-              return (
-                <button
-                  key={pg.id}
-                  onClick={() => void openDocument(pg.id)}
-                  className={`px-3 py-1 rounded-t border-t-2 font-medium shrink-0 ${
-                    active ? 'border-[#FA7811] font-bold bg-[#FA7811]/10' : 'border-transparent opacity-70 hover:opacity-100'
-                  }`}
-                >
-                  {idx === 0 ? 'Page 1' : pg.title}
-                </button>
-              );
-            })}
-            <button
-              onClick={async () => {
-                if (!rootDocument) return;
-                const now = Date.now();
-                const pageNum = documentPages.length + 1;
-                const np: Board = {
-                  id: uid(),
-                  ownerId: currentUser.id,
-                  title: `Page ${pageNum}`,
-                  parentBoardId: rootDocument.id,
-                  parentNodeId: null,
-                  viewportX: 0,
-                  viewportY: 0,
-                  viewportZoom: 1,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                await dbStore.saveBoard(np);
-                setAllBoards((p) => [...p, np]);
-                await openDocument(np.id);
-              }}
-              className="p-1 rounded hover:bg-slate-500/15"
-              title="Add Page"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
+          <div className="flex items-center gap-1 min-w-0">
+            <div className="flex items-center gap-1 overflow-x-auto">
+              {documentPages.map((pg, idx) => {
+                const active = pg.id === activeBoardId;
+                return (
+                  <button
+                    key={pg.id}
+                    onClick={() => void openDocument(pg.id)}
+                    className={`px-3 py-1 rounded-t border-t-2 font-medium shrink-0 ${
+                      active ? 'border-[#FA7811] font-bold bg-[#FA7811]/10' : 'border-transparent opacity-70 hover:opacity-100'
+                    }`}
+                  >
+                    {idx === 0 ? 'Page 1' : pg.title}
+                  </button>
+                );
+              })}
+            </div>
+            <ToolTooltip label="Add Page" shortcut="Alt+P" align="start">
+              <button
+                onClick={() => void handleCreateNewPage()}
+                className="p-1 rounded hover:bg-slate-500/15 shrink-0"
+                aria-label="Add Page (Alt+P)"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
           </div>
 
           <div className="flex items-center gap-1.5 text-[11px] shrink-0">
-            <button
-              onClick={() => void handleUndo()}
-              disabled={!canUndo}
-              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
-              title="Undo (Ctrl+Z)"
-            >
-              <Undo2 className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => void handleRedo()}
-              disabled={!canRedo}
-              className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
-              title="Redo (Ctrl+Y)"
-            >
-              <Redo2 className="w-3.5 h-3.5" />
-            </button>
+            <ToolTooltip label="Undo" shortcut="Ctrl+Z">
+              <button
+                onClick={() => void handleUndo()}
+                disabled={!canUndo}
+                className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
+                aria-label="Undo (Ctrl+Z)"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
+            <ToolTooltip label="Redo" shortcut="Ctrl+Y">
+              <button
+                onClick={() => void handleRedo()}
+                disabled={!canRedo}
+                className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-30"
+                aria-label="Redo (Ctrl+Y)"
+              >
+                <Redo2 className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
 
             <div className="w-px h-4 bg-slate-400/30 mx-0.5" />
 
             {/* Zoom Controls Inside Bottom Bar */}
-            <button
-              onClick={() => {
-                const vw = window.innerWidth / 2;
-                const vh = window.innerHeight / 2;
-                const nz = Math.max(0.05, zoom * 0.85);
-                const wx = (vw - pan.x) / zoom;
-                const wy = (vh - pan.y) / zoom;
-                const np = { x: vw - wx * nz, y: vh - wy * nz };
-                setZoom(nz);
-                setPan(np);
-                void commitViewport(np, nz);
-              }}
-              className="p-1 rounded hover:bg-slate-500/15"
-              title="Zoom Out"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => {
-                const vw = window.innerWidth / 2;
-                const vh = window.innerHeight / 2;
-                const wx = (vw - pan.x) / zoom;
-                const wy = (vh - pan.y) / zoom;
-                const np = { x: vw - wx, y: vh - wy };
-                setZoom(1);
-                setPan(np);
-                void commitViewport(np, 1);
-              }}
-              className="px-1.5 py-0.5 rounded hover:bg-slate-500/15 font-semibold"
-              title="Reset Zoom (100%)"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              onClick={() => {
-                const vw = window.innerWidth / 2;
-                const vh = window.innerHeight / 2;
-                const nz = Math.min(5, zoom * 1.18);
-                const wx = (vw - pan.x) / zoom;
-                const wy = (vh - pan.y) / zoom;
-                const np = { x: vw - wx * nz, y: vh - wy * nz };
-                setZoom(nz);
-                setPan(np);
-                void commitViewport(np, nz);
-              }}
-              className="p-1 rounded hover:bg-slate-500/15"
-              title="Zoom In"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={fitToScreen}
-              className="p-1 rounded hover:bg-slate-500/15"
-              title="Fit to Screen"
-            >
-              <Maximize className="w-3.5 h-3.5" />
-            </button>
+            <ToolTooltip label="Zoom Out" shortcut="-">
+              <button
+                onClick={() => handleZoomStep(0.85)}
+                className="p-1 rounded hover:bg-slate-500/15"
+                aria-label="Zoom Out"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
+            <ToolTooltip label="Reset Zoom (100%)" shortcut="0">
+              <button
+                onClick={handleResetZoom}
+                className="px-1.5 py-0.5 rounded hover:bg-slate-500/15 font-semibold"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+            </ToolTooltip>
+            <ToolTooltip label="Zoom In" shortcut="+">
+              <button
+                onClick={() => handleZoomStep(1.18)}
+                className="p-1 rounded hover:bg-slate-500/15"
+                aria-label="Zoom In"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
+            <ToolTooltip label="Fit to Screen" shortcut="1 / Shift+1">
+              <button
+                onClick={fitToScreen}
+                className="p-1 rounded hover:bg-slate-500/15"
+                aria-label="Fit to Screen"
+              >
+                <Maximize className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
 
             <div className="w-px h-4 bg-slate-400/30 mx-0.5 hidden sm:block" />
             <span className="opacity-65 hidden sm:inline">
               Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
             </span>
-            <button
-              onClick={() => setShowHelpModal(true)}
-              className="p-1 rounded-full hover:bg-slate-500/15 opacity-75 hover:opacity-100"
-              title="Keyboard Shortcuts & Online Guide"
-            >
-              <HelpCircle className="w-3.5 h-3.5" />
-            </button>
+            <ToolTooltip label="Keyboard Shortcuts" shortcut="?" align="end">
+              <button
+                onClick={() => setShowHelpModal(true)}
+                className="p-1 rounded-full hover:bg-slate-500/15 opacity-75 hover:opacity-100"
+                aria-label="Keyboard Shortcuts"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
           </div>
         </footer>
       )}
@@ -2944,21 +3706,37 @@ export function App() {
 
       {/* Keyboard Shortcuts Help Modal */}
       {showHelpModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowHelpModal(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-3 text-xs">
-            <div className="flex justify-between items-center">
-              <h3 className="font-bold text-base">AtlasBoard Controls &amp; Shortcuts</h3>
-              <button onClick={() => setShowHelpModal(false)}><X className="w-4 h-4" /></button>
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4" onClick={() => setShowHelpModal(false)}>
+          <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-2xl max-w-4xl w-full max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-xs">
+            <div className="flex justify-between items-center px-6 py-4 border-b border-[#DFE3E8]">
+              <div>
+                <h3 className="font-bold text-base">AtlasBoard Keyboard Shortcuts &amp; Controls</h3>
+                <p className="text-[11px] text-[#6B7280] mt-0.5">
+                  Hover over any tool in the workspace to see its shortcut · Left-click drag moves the board · Right-click selects
+                </p>
+              </div>
+              <button onClick={() => setShowHelpModal(false)} className="p-1.5 rounded-lg hover:bg-[#F2F3F5]">
+                <X className="w-4 h-4" />
+              </button>
             </div>
-            <div className="grid grid-cols-2 gap-2 text-[#4B5563]">
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Left Click Drag</kbd> Move / Pan Board</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Right Click / Drag</kbd> Select / Marquee</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Wheel / Pinch</kbd> Zoom 5%–500%</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + Z / Y</kbd> Undo / Redo</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + F</kbd> Search Board</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + V</kbd> Paste Image</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Delete</kbd> Delete Selection</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Edge Port</kbd> Drag to Connect</div>
+            <div className="p-6 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-6">
+              {SHORTCUT_GROUPS.map((group) => (
+                <div key={group.title} className="space-y-2">
+                  <h4 className="font-bold text-[11px] uppercase tracking-wider text-[#FA7811]">
+                    {group.title}
+                  </h4>
+                  <div className="divide-y divide-[#F2F3F5] border border-[#DFE3E8] rounded-xl overflow-hidden">
+                    {group.items.map((item) => (
+                      <div key={`${group.title}-${item.keys}`} className="flex items-center justify-between gap-3 px-3 py-1.5 bg-white">
+                        <span className="text-[#374151]">{item.label}</span>
+                        <kbd className="shrink-0 px-1.5 py-0.5 bg-[#FAFBFC] border border-[#DFE3E8] rounded font-mono text-[10px] font-semibold text-[#18191D]">
+                          {item.keys}
+                        </kbd>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>

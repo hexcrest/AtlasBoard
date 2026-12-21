@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { Board, MIRO_STICKY_PALETTE } from '../types';
+import { ToolTooltip } from './ToolTooltip';
 import {
   clearDriveToken,
   getConfiguredGoogleClientId,
@@ -355,25 +356,28 @@ export const MiroStickyPopover: React.FC<MiroStickyPopoverProps> = ({
       {!bulkMode ? (
         <>
           <div className="grid grid-cols-6 gap-1.5 mb-2.5">
-            {MIRO_STICKY_PALETTE.map((hex) => (
-              <button
-                key={hex}
-                onClick={() => {
-                  onPickStickyColor(hex);
-                  onClose();
-                }}
-                style={{ backgroundColor: hex }}
-                className="w-7 h-7 rounded shadow-xs border border-black/15 hover:scale-110 transition-transform"
-                title={`Add Sticky Note (${hex})`}
-              />
+            {MIRO_STICKY_PALETTE.map((hex, idx) => (
+              <ToolTooltip key={hex} label="Sticky Note (Click board)" shortcut={idx === 0 ? 'N' : `${idx + 1}`} position="top">
+                <button
+                  onClick={() => {
+                    onPickStickyColor(hex);
+                    onClose();
+                  }}
+                  style={{ backgroundColor: hex }}
+                  className="w-7 h-7 rounded shadow-xs border border-black/15 hover:scale-110 transition-transform"
+                  aria-label={`Add Sticky Note (${hex})`}
+                />
+              </ToolTooltip>
             ))}
           </div>
-          <button
-            onClick={() => setBulkMode(true)}
-            className="w-full py-1.5 px-2.5 rounded-lg bg-[#FAFBFC] hover:bg-[#F2F3F5] border border-[#DFE3E8] text-xs font-semibold text-[#282C33]"
-          >
-            + Bulk Mode (Multiple Stickies)
-          </button>
+          <ToolTooltip label="Create Multiple Stickies" shortcut="Shift+N" position="bottom" className="w-full">
+            <button
+              onClick={() => setBulkMode(true)}
+              className="w-full py-1.5 px-2.5 rounded-lg bg-[#FAFBFC] hover:bg-[#F2F3F5] border border-[#DFE3E8] text-xs font-semibold text-[#282C33]"
+            >
+              + Bulk Mode (Multiple Stickies)
+            </button>
+          </ToolTooltip>
         </>
       ) : (
         <div className="space-y-2">

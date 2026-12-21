@@ -40,6 +40,7 @@ import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
 import { portWorldPosition } from '../utils/transformEngine';
 import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
 import { NodeCard } from './NodeCard';
+import { ToolTooltip } from './ToolTooltip';
 
 interface InfiniteCanvasProps {
   nodes: CanvasNode[];
@@ -1173,90 +1174,111 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 <span className="text-[11px] font-bold text-[#FA7811] px-1">
                   {selectedArr.length} selected:
                 </span>
-                <button
-                  onClick={() => onTransformSelected('MIND_MAP')}
-                  className="px-2 py-1 rounded-lg bg-amber-500/15 text-[#B45309] hover:bg-amber-500/25 font-semibold"
-                >
-                  → Mind Map
-                </button>
-                <button
-                  onClick={() => onTransformSelected('FLOWCHART')}
-                  className="px-2 py-1 rounded-lg bg-sky-500/15 text-[#1071E5] hover:bg-sky-500/25 font-semibold"
-                >
-                  → Flowchart
-                </button>
-                <button
-                  onClick={() => onTransformSelected('PRESENTATION')}
-                  className="px-2 py-1 rounded-lg bg-violet-500/15 text-[#635DFF] hover:bg-violet-500/25 font-semibold"
-                >
-                  → Slides
-                </button>
-                <button onClick={onAlignSelected} className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1">
-                  <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" /> Align
-                </button>
-                <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Duplicate">
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-                <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" title="Delete">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <ToolTooltip label="Transform to Mind Map" shortcut="Alt+1">
+                  <button
+                    onClick={() => onTransformSelected('MIND_MAP')}
+                    className="px-2 py-1 rounded-lg bg-amber-500/15 text-[#B45309] hover:bg-amber-500/25 font-semibold"
+                  >
+                    → Mind Map
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Transform to Flowchart" shortcut="Alt+2">
+                  <button
+                    onClick={() => onTransformSelected('FLOWCHART')}
+                    className="px-2 py-1 rounded-lg bg-sky-500/15 text-[#1071E5] hover:bg-sky-500/25 font-semibold"
+                  >
+                    → Flowchart
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Transform to Slides" shortcut="Alt+3">
+                  <button
+                    onClick={() => onTransformSelected('PRESENTATION')}
+                    className="px-2 py-1 rounded-lg bg-violet-500/15 text-[#635DFF] hover:bg-violet-500/25 font-semibold"
+                  >
+                    → Slides
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Align Horizontal" shortcut="Shift+A">
+                  <button onClick={onAlignSelected} className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1">
+                    <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" /> Align
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Duplicate" shortcut="Ctrl+D">
+                  <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" aria-label="Duplicate">
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Delete" shortcut="Del">
+                  <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" aria-label="Delete">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
               </>
             ) : singleSelected && (
               <>
                 {/* CODE BOX SETTINGS */}
                 {singleSelected.type === 'CODE' && (
                   <>
-                    <select
-                      value={singleSelected.codeLanguage}
-                      onChange={(e) => {
-                        if (onUpdateSingleNode) {
-                          onUpdateSingleNode({ ...singleSelected, codeLanguage: e.target.value, updatedAt: Date.now() }, true);
-                        }
-                      }}
-                      className="rounded border border-slate-400/35 bg-transparent px-1.5 py-0.5 text-[11px] font-semibold outline-none"
-                      title="Code Language"
-                    >
-                      {SUPPORTED_CODE_LANGUAGES.map((lang) => (
-                        <option key={lang} value={lang} className="text-slate-900">
-                          {lang.toUpperCase()}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      onClick={() => onCopyText(singleSelected.content)}
-                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                      title="Copy Code"
-                    >
-                      <Copy className="w-3.5 h-3.5" /> Copy
-                    </button>
-                    <button
-                      onClick={() => onOpenEditor(singleSelected.id)}
-                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                      title="Edit Code"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" /> Edit
-                    </button>
+                    <ToolTooltip label="Code Language">
+                      <select
+                        value={singleSelected.codeLanguage}
+                        onChange={(e) => {
+                          if (onUpdateSingleNode) {
+                            onUpdateSingleNode({ ...singleSelected, codeLanguage: e.target.value, updatedAt: Date.now() }, true);
+                          }
+                        }}
+                        className="rounded border border-slate-400/35 bg-transparent px-1.5 py-0.5 text-[11px] font-semibold outline-none"
+                        aria-label="Code Language"
+                      >
+                        {SUPPORTED_CODE_LANGUAGES.map((lang) => (
+                          <option key={lang} value={lang} className="text-slate-900">
+                            {lang.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    </ToolTooltip>
+                    <ToolTooltip label="Copy Code" shortcut="Ctrl+C">
+                      <button
+                        onClick={() => onCopyText(singleSelected.content)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      >
+                        <Copy className="w-3.5 h-3.5" /> Copy
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Edit Code" shortcut="Enter">
+                      <button
+                        onClick={() => onOpenEditor(singleSelected.id)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
                 {/* TEXT BOX SETTINGS */}
                 {singleSelected.type === 'TEXT' && onAdjustSelectedFontSize && onToggleSelectedBold && (
                   <>
-                    <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Text">
-                      A-
-                    </button>
-                    <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Text">
-                      A+
-                    </button>
-                    <button
-                      onClick={onToggleSelectedBold}
-                      className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 font-bold ${
-                        singleSelected.fontWeight === 'bold' ? 'bg-slate-500/15' : ''
-                      }`}
-                      title="Bold"
-                    >
-                      B
-                    </button>
+                    <ToolTooltip label="Smaller Text" shortcut="[">
+                      <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                        A-
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Larger Text" shortcut="]">
+                      <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                        A+
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Bold" shortcut="Ctrl+B">
+                      <button
+                        onClick={onToggleSelectedBold}
+                        className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 font-bold ${
+                          singleSelected.fontWeight === 'bold' ? 'bg-slate-500/15' : ''
+                        }`}
+                      >
+                        B
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
@@ -1264,16 +1286,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 {singleSelected.type === 'SHAPE' && (
                   <>
                     <div className="relative">
-                      <button
-                        onClick={() => {
-                          setShowShapePicker((v) => !v);
-                          setShowSelectionColors(false);
-                        }}
-                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium"
-                        title="Switch Shape"
-                      >
-                        Shape ▾
-                      </button>
+                      <ToolTooltip label="Switch Shape" shortcut="S" disabled={showShapePicker}>
+                        <button
+                          onClick={() => {
+                            setShowShapePicker((v) => !v);
+                            setShowSelectionColors(false);
+                          }}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium"
+                        >
+                          Shape ▾
+                        </button>
+                      </ToolTooltip>
                       {showShapePicker && (
                         <div className="absolute top-9 left-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-3 gap-1">
                           {([
@@ -1304,12 +1327,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     </div>
                     {onAdjustSelectedFontSize && (
                       <>
-                        <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Label">
-                          A-
-                        </button>
-                        <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Label">
-                          A+
-                        </button>
+                        <ToolTooltip label="Smaller Label" shortcut="[">
+                          <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                            A-
+                          </button>
+                        </ToolTooltip>
+                        <ToolTooltip label="Larger Label" shortcut="]">
+                          <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                            A+
+                          </button>
+                        </ToolTooltip>
                       </>
                     )}
                   </>
@@ -1318,96 +1345,114 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 {/* STICKY NOTE SETTINGS */}
                 {isSticky && onAdjustSelectedFontSize && (
                   <>
-                    <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Text">
-                      A-
-                    </button>
-                    <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Text">
-                      A+
-                    </button>
+                    <ToolTooltip label="Smaller Text" shortcut="[">
+                      <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                        A-
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Larger Text" shortcut="]">
+                      <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
+                        A+
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
                 {/* NOTE / IMAGE / VOICE EDIT BUTTON */}
                 {(singleSelected.type === 'NOTE' && !isSticky) || singleSelected.type === 'IMAGE' || singleSelected.type === 'VOICE' ? (
-                  <button
-                    onClick={() => onOpenEditor(singleSelected.id)}
-                    className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" /> Edit
-                  </button>
+                  <ToolTooltip label="Edit Card" shortcut="Enter">
+                    <button
+                      onClick={() => onOpenEditor(singleSelected.id)}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Edit
+                    </button>
+                  </ToolTooltip>
                 ) : null}
 
                 {/* PDF PAGE SETTINGS */}
                 {singleSelected.type === 'PDF' && (
                   <>
-                    <button
-                      onClick={() => {
-                        if (onUpdateSingleNode && singleSelected.pdfPage > 0) {
-                          onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage - 1 }, false);
-                        }
-                      }}
-                      className="p-1 rounded hover:bg-slate-500/15"
-                      title="Previous Page"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                    </button>
+                    <ToolTooltip label="Previous Page" shortcut="[">
+                      <button
+                        onClick={() => {
+                          if (onUpdateSingleNode && singleSelected.pdfPage > 0) {
+                            onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage - 1 }, false);
+                          }
+                        }}
+                        className="p-1 rounded hover:bg-slate-500/15"
+                        aria-label="Previous Page"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
+                    </ToolTooltip>
                     <span className="text-[11px] font-semibold px-1">
                       {singleSelected.pdfPage + 1}/{Math.max(1, singleSelected.pdfPageCount)}
                     </span>
-                    <button
-                      onClick={() => {
-                        if (onUpdateSingleNode && singleSelected.pdfPage + 1 < singleSelected.pdfPageCount) {
-                          onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage + 1 }, false);
-                        }
-                      }}
-                      className="p-1 rounded hover:bg-slate-500/15"
-                      title="Next Page"
-                    >
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      onClick={() => onOpenPdfFullscreen(singleSelected.id)}
-                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" /> Read
-                    </button>
+                    <ToolTooltip label="Next Page" shortcut="]">
+                      <button
+                        onClick={() => {
+                          if (onUpdateSingleNode && singleSelected.pdfPage + 1 < singleSelected.pdfPageCount) {
+                            onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage + 1 }, false);
+                          }
+                        }}
+                        className="p-1 rounded hover:bg-slate-500/15"
+                        aria-label="Next Page"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Read Fullscreen" shortcut="Enter">
+                      <button
+                        onClick={() => onOpenPdfFullscreen(singleSelected.id)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" /> Read
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
                 {/* FRAME SETTINGS */}
                 {singleSelected.type === 'FRAME' && (
                   <>
-                    <button
-                      onClick={() => onOpenSubBoard(singleSelected)}
-                      className="px-2 py-1 rounded-lg bg-[#2888FA]/15 text-[#1071E5] hover:bg-[#2888FA]/25 font-semibold flex items-center gap-1"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" /> Open
-                    </button>
-                    <button
-                      onClick={() => onOpenEditor(singleSelected.id)}
-                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" /> Rename
-                    </button>
+                    <ToolTooltip label="Open Sub-Board" shortcut="Enter">
+                      <button
+                        onClick={() => onOpenSubBoard(singleSelected)}
+                        className="px-2 py-1 rounded-lg bg-[#2888FA]/15 text-[#1071E5] hover:bg-[#2888FA]/25 font-semibold flex items-center gap-1"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" /> Open
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label="Rename Frame" shortcut="F2">
+                      <button
+                        onClick={() => onOpenEditor(singleSelected.id)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Rename
+                      </button>
+                    </ToolTooltip>
                   </>
                 )}
 
                 {/* COLOR PICKER FOR ALL COLORABLE NODES */}
                 {singleSelected.type !== 'PDF' && onChangeSelectedColor && (
                   <div className="relative">
-                    <button
-                      onClick={() => {
-                        setShowSelectionColors((v) => !v);
-                        setShowShapePicker(false);
-                      }}
-                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                      title="Color"
-                    >
-                      <span
-                        style={{ backgroundColor: singleSelected.stickyFillHex || singleSelected.colorHex }}
-                        className="w-3.5 h-3.5 rounded-full border border-black/20"
-                      />
-                    </button>
+                    <ToolTooltip label="Color" shortcut="Alt+K" disabled={showSelectionColors}>
+                      <button
+                        onClick={() => {
+                          setShowSelectionColors((v) => !v);
+                          setShowShapePicker(false);
+                        }}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                        aria-label="Color"
+                      >
+                        <span
+                          style={{ backgroundColor: singleSelected.stickyFillHex || singleSelected.colorHex }}
+                          className="w-3.5 h-3.5 rounded-full border border-black/20"
+                        />
+                      </button>
+                    </ToolTooltip>
                     {showSelectionColors && (
                       <div className="absolute top-9 left-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-6 gap-1.5">
                         {paletteColors.slice(0, 18).map((hex) => (
@@ -1426,22 +1471,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </div>
                 )}
 
-                <button onClick={() => onOpenLinkPicker(singleSelected.id)} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Cross-Board Link">
-                  <Link2 className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={() => onSpotlightToggle(singleSelected.id)}
-                  className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${spotlightNodeId === singleSelected.id ? 'text-[#FA7811]' : ''}`}
-                  title="Spotlight"
-                >
-                  <Focus className="w-3.5 h-3.5" />
-                </button>
-                <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Duplicate">
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-                <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" title="Delete">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <ToolTooltip label="Cross-Board Link" shortcut="Ctrl+K">
+                  <button onClick={() => onOpenLinkPicker(singleSelected.id)} className="p-1.5 rounded-lg hover:bg-slate-500/15" aria-label="Cross-Board Link">
+                    <Link2 className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Spotlight" shortcut="Shift+S">
+                  <button
+                    onClick={() => onSpotlightToggle(singleSelected.id)}
+                    className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${spotlightNodeId === singleSelected.id ? 'text-[#FA7811]' : ''}`}
+                    aria-label="Spotlight"
+                  >
+                    <Focus className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Duplicate" shortcut="Ctrl+D">
+                  <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" aria-label="Duplicate">
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
+                <ToolTooltip label="Delete" shortcut="Del">
+                  <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" aria-label="Delete">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </ToolTooltip>
               </>
             )}
           </div>
@@ -1473,40 +1526,46 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             className="absolute z-40 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] px-2 py-1 shadow-2xl flex items-center gap-1 text-xs"
           >
             {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
-              <button
-                key={st}
-                onClick={() => onUpdateConnector?.({ ...conn, style: st })}
-                className={`p-1 rounded-lg ${
-                  conn.style === st ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-[#F2F3F5] text-[#282C33]'
-                }`}
-                title="Change Line Shape"
-              >
-                <ConnectorLineShapeIcon style={st} className="w-7 h-4" />
-              </button>
+              <ToolTooltip key={st} label="Line Shape" shortcut="A">
+                <button
+                  onClick={() => onUpdateConnector?.({ ...conn, style: st })}
+                  className={`p-1 rounded-lg ${
+                    conn.style === st ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-[#F2F3F5] text-[#282C33]'
+                  }`}
+                  aria-label="Change Line Shape"
+                >
+                  <ConnectorLineShapeIcon style={st} className="w-7 h-4" />
+                </button>
+              </ToolTooltip>
             ))}
             <div className="w-px h-4 bg-slate-300 mx-0.5" />
-            <button
-              onClick={() => onUpdateConnector?.({ ...conn, hasArrowHead: !conn.hasArrowHead })}
-              className={`px-2 py-1 rounded-lg font-semibold ${conn.hasArrowHead ? 'bg-[#282C33] text-white' : 'hover:bg-[#F2F3F5]'}`}
-              title="Toggle Arrowhead"
-            >
-              →
-            </button>
-            {CARD_PALETTE.slice(0, 4).map((c) => (
+            <ToolTooltip label="Toggle Arrowhead" shortcut="Shift+W">
               <button
-                key={c.hex}
-                onClick={() => onUpdateConnector?.({ ...conn, colorHex: c.hex })}
-                style={{ backgroundColor: c.hex }}
-                className="w-4 h-4 rounded-full border border-black/15"
-              />
+                onClick={() => onUpdateConnector?.({ ...conn, hasArrowHead: !conn.hasArrowHead })}
+                className={`px-2 py-1 rounded-lg font-semibold ${conn.hasArrowHead ? 'bg-[#282C33] text-white' : 'hover:bg-[#F2F3F5]'}`}
+              >
+                →
+              </button>
+            </ToolTooltip>
+            {CARD_PALETTE.slice(0, 4).map((c) => (
+              <ToolTooltip key={c.hex} label={c.name}>
+                <button
+                  onClick={() => onUpdateConnector?.({ ...conn, colorHex: c.hex })}
+                  style={{ backgroundColor: c.hex }}
+                  className="w-4 h-4 rounded-full border border-black/15"
+                  aria-label={c.name}
+                />
+              </ToolTooltip>
             ))}
-            <button
-              onClick={() => onDeleteConnector?.(conn.id)}
-              className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-500"
-              title="Delete Connector"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
+            <ToolTooltip label="Delete Connector" shortcut="Del">
+              <button
+                onClick={() => onDeleteConnector?.(conn.id)}
+                className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-500"
+                aria-label="Delete Connector"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
           </div>
         );
       })()}
@@ -1517,29 +1576,37 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           onPointerDown={(e) => e.stopPropagation()}
           className="absolute bottom-6 left-1/2 -translate-x-1/2 z-40 rounded-full border border-sky-400 bg-[#18191D]/95 text-slate-100 px-4 py-2 shadow-2xl flex items-center gap-3"
         >
-          <button
-            onClick={() => onStepPresentation(-1)}
-            disabled={presentationIndex <= 0}
-            className="p-1.5 rounded-full hover:bg-slate-700 disabled:opacity-30"
-          >
-            <ArrowLeft className="w-4 h-4" />
-          </button>
+          <ToolTooltip label="Previous Slide" shortcut="←">
+            <button
+              onClick={() => onStepPresentation(-1)}
+              disabled={presentationIndex <= 0}
+              className="p-1.5 rounded-full hover:bg-slate-700 disabled:opacity-30"
+              aria-label="Previous Slide"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+          </ToolTooltip>
           <span className="text-xs font-bold">
             Slide {presentationIndex + 1} / {Math.max(1, presentationTotal)}
           </span>
-          <button
-            onClick={() => onStepPresentation(1)}
-            disabled={presentationIndex >= presentationTotal - 1}
-            className="p-1.5 rounded-full hover:bg-slate-700 disabled:opacity-30"
-          >
-            <ArrowRight className="w-4 h-4" />
-          </button>
-          <button
-            onClick={onExitPresentation}
-            className="px-3 py-1 rounded-full bg-sky-500 text-slate-950 font-bold text-xs hover:bg-sky-400"
-          >
-            Exit Present
-          </button>
+          <ToolTooltip label="Next Slide" shortcut="→">
+            <button
+              onClick={() => onStepPresentation(1)}
+              disabled={presentationIndex >= presentationTotal - 1}
+              className="p-1.5 rounded-full hover:bg-slate-700 disabled:opacity-30"
+              aria-label="Next Slide"
+            >
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </ToolTooltip>
+          <ToolTooltip label="Exit Presentation" shortcut="Esc">
+            <button
+              onClick={onExitPresentation}
+              className="px-3 py-1 rounded-full bg-sky-500 text-slate-950 font-bold text-xs hover:bg-sky-400"
+            >
+              Exit Present
+            </button>
+          </ToolTooltip>
         </div>
       )}
     </div>
