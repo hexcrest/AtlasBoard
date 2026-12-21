@@ -79,7 +79,6 @@ export async function registerUser(params: {
   };
 
   await dbStore.saveUser(user);
-  await seedStarterDocumentsForUser(user.id);
   persistSession(user.id, params.rememberMe);
   return user;
 }

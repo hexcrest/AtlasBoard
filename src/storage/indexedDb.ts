@@ -233,6 +233,27 @@ export const dbStore = {
       ...strokes.map((s) => putItem('strokes', s)),
     ]);
   },
+
+  clearUserWorkspaceData: async (): Promise<void> => {
+    const db = await openDb();
+    const storesToClear: StoreName[] = [
+      'folders',
+      'boards',
+      'nodes',
+      'connectors',
+      'strokes',
+      'links',
+      'snapshots',
+    ];
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(storesToClear, 'readwrite');
+      for (const s of storesToClear) {
+        tx.objectStore(s).clear();
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  },
 };
 
 export const DEFAULT_AI_SETTINGS: AiSettings = {

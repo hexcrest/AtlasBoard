@@ -68,6 +68,7 @@ interface DocumentsHomeProps {
   onTrashBoard: (boardId: string, trashed: boolean) => void;
   onDeleteBoardForever: (boardId: string) => void;
   onImportAtlas: (file: File) => void;
+  onClearAllWorkspace?: () => void;
   onSwitchWorkspace: (workspaceName: string) => void;
   onLogout: () => void;
 }
@@ -98,6 +99,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
   onTrashBoard,
   onDeleteBoardForever,
   onImportAtlas,
+  onClearAllWorkspace,
   onSwitchWorkspace,
   onLogout,
 }) => {
@@ -439,18 +441,11 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
 
         {/* Main Scrollable Workspace */}
         <main className="flex-1 overflow-y-auto p-6">
-          {/* Quick Start Templates Row on Recent or Templates */}
-          {(activeFolder === 'recent' || activeFolder === 'templates') && (
+          {/* Template Gallery (only under Templates tab so Recent stays completely clean) */}
+          {activeFolder === 'templates' && (
             <section className="mb-8">
               <div className="flex items-center justify-between mb-3">
-                <h2 className="text-sm font-bold text-[#282C33]">
-                  {activeFolder === 'templates' ? 'Template Gallery' : 'Recommended templates'}
-                </h2>
-                {activeFolder === 'recent' && (
-                  <button onClick={() => onSelectFolder('templates')} className="text-xs font-semibold text-[#AB4200] hover:underline">
-                    View all templates
-                  </button>
-                )}
+                <h2 className="text-sm font-bold text-[#282C33]">Template Gallery</h2>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -486,6 +481,27 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                 <h1 className="text-lg font-extrabold text-[#282C33]">{currentFolderTitle}</h1>
 
                 <div className="flex items-center gap-2 text-xs">
+                  {activeFolder !== 'trash' && (
+                    <button
+                      onClick={() => onCreateBlankBoard(
+                        activeFolder !== 'recent' && activeFolder !== 'my-documents' && activeFolder !== 'starred' && activeFolder !== 'shared' && activeFolder !== 'google-drive'
+                          ? activeFolder
+                          : null
+                      )}
+                      className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-[#FA7811]" /> Blank document
+                    </button>
+                  )}
+                  {boards.length > 0 && onClearAllWorkspace && (
+                    <button
+                      onClick={onClearAllWorkspace}
+                      className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 font-semibold hover:bg-red-100 flex items-center gap-1.5"
+                      title="Clear all documents and folders"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Clear All
+                    </button>
+                  )}
                   {activeFolder === 'google-drive' && onOpenDriveManager && (
                     <button
                       onClick={onOpenDriveManager}

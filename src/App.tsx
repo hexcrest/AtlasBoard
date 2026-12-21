@@ -332,17 +332,23 @@ export function App() {
   // Bootstrap app
   useEffect(() => {
     (async () => {
-      const [user, savedTheme, savedGrid, savedSnap, savedAutoSync] = await Promise.all([
+      const [user, savedTheme, savedGrid, savedSnap, savedAutoSync, cleanWorkspaceResetV1] = await Promise.all([
         getActiveSessionUser(),
         dbStore.getPref<boolean>('darkTheme'),
         dbStore.getPref<GridStyle>('gridStyle'),
         dbStore.getPref<boolean>('snapToGrid'),
         dbStore.getPref<boolean>('driveAutoSync'),
+        dbStore.getPref<boolean>('cleanWorkspaceResetV1'),
       ]);
       if (savedTheme !== undefined) setDarkTheme(savedTheme);
       if (savedGrid !== undefined) setGridStyle(savedGrid);
       if (savedSnap !== undefined) setSnapToGrid(savedSnap);
       if (savedAutoSync !== undefined) setDriveAutoSync(savedAutoSync);
+
+      if (!cleanWorkspaceResetV1) {
+        await dbStore.clearUserWorkspaceData();
+        await dbStore.setPref('cleanWorkspaceResetV1', true);
+      }
 
       const { bList } = await reloadWorkspaceData();
       setCurrentUser(user);
@@ -2432,6 +2438,18 @@ export function App() {
             await reloadWorkspaceData();
             await openDocument(u.id);
           }
+        }}
+        onClearAllWorkspace={async () => {
+          await dbStore.clearUserWorkspaceData();
+          tabCacheRef.current.clear();
+          setOpenDocTabIds([]);
+          setActiveBoardId('');
+          setActiveNodes([]);
+          setActiveConnectors([]);
+          setActiveStrokes([]);
+          await reloadWorkspaceData();
+          navigate({ view: 'home', folderId: 'recent' });
+          showToast('Workspace cleared — clean slate ready');
         }}
         onSwitchWorkspace={async (ws) => {
           const u = { ...currentUser, workspaceName: ws };
