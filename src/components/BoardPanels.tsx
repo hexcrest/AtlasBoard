@@ -30,6 +30,8 @@ import { STARTER_TEMPLATES, StarterTemplate } from '../utils/templates';
 import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
 import { dbStore } from '../storage/indexedDb';
 import { renderPdfPageToDataUrl } from '../utils/pdfHelper';
+import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
+import { ConnectorStyle } from '../types';
 
 export const KanbanView: React.FC<{
   nodes: CanvasNode[];
@@ -375,25 +377,19 @@ export const ConnectorEditorModal: React.FC<{
           placeholder="Optional edge label"
           className="w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-xs outline-none"
         />
-        <div className="flex gap-1.5">
-          <button
-            onClick={() => setStyle('BEZIER')}
-            className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'BEZIER' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
-          >
-            Curved
-          </button>
-          <button
-            onClick={() => setStyle('ORTHOGONAL')}
-            className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'ORTHOGONAL' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
-          >
-            Orthogonal
-          </button>
-          <button
-            onClick={() => setStyle('STRAIGHT')}
-            className={`flex-1 py-1.5 rounded-lg text-xs ${style === 'STRAIGHT' ? 'bg-sky-500 text-slate-950 font-bold' : 'bg-slate-500/20'}`}
-          >
-            Straight
-          </button>
+        <div className="grid grid-cols-4 gap-1.5">
+          {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+            <button
+              key={st}
+              onClick={() => setStyle(st)}
+              className={`py-2 rounded-lg flex items-center justify-center border ${
+                style === st ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'bg-slate-500/10 border-transparent text-current'
+              }`}
+              title={st}
+            >
+              <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
+            </button>
+          ))}
         </div>
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" checked={hasArrowHead} onChange={(e) => setHasArrowHead(e.target.checked)} />

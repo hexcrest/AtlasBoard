@@ -28,7 +28,6 @@ interface NodeCardProps {
   isSelected: boolean;
   isDimmed: boolean;
   backlinksCount: number;
-  aiActive: boolean;
   presentationActive: boolean;
   votingActive?: boolean;
   onVoteNode?: (id: string) => void;
@@ -42,7 +41,6 @@ interface NodeCardProps {
   onOpenPdfFullscreen: (id: string) => void;
   onSpotlightToggle: (id: string) => void;
   onCopyText: (text: string) => void;
-  onAiCodeAction: (node: CanvasNode, refactor: boolean) => void;
 }
 
 export const NodeCard: React.FC<NodeCardProps> = ({
@@ -53,7 +51,6 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   isSelected,
   isDimmed,
   backlinksCount,
-  aiActive,
   presentationActive,
   votingActive,
   onVoteNode,
@@ -67,7 +64,6 @@ export const NodeCard: React.FC<NodeCardProps> = ({
   onOpenPdfFullscreen,
   onSpotlightToggle,
   onCopyText,
-  onAiCodeAction,
 }) => {
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
@@ -183,7 +179,14 @@ export const NodeCard: React.FC<NodeCardProps> = ({
       }}
       className="absolute top-0 left-0 select-none group"
       onPointerDown={(e) => {
-        if (e.button !== 0 || inlineEditing) return;
+        if (inlineEditing) return;
+        if (e.button === 2) {
+          // Right-click selects the card cleanly (do not stop marquee if user drags; handle in canvas or select immediately)
+          e.stopPropagation();
+          onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
+          return;
+        }
+        if (e.button !== 0) return;
         e.stopPropagation();
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
         if (!node.locked) onDragStartNode(node.id, e);
@@ -191,6 +194,7 @@ export const NodeCard: React.FC<NodeCardProps> = ({
           onSpotlightToggle(node.id);
         }, 650);
       }}
+      onContextMenu={(e) => e.preventDefault()}
       onPointerMove={() => {
         if (longPressTimer.current) {
           clearTimeout(longPressTimer.current);
@@ -523,28 +527,6 @@ export const NodeCard: React.FC<NodeCardProps> = ({
                     {node.codeLanguage}
                   </span>
                   <div className="flex items-center gap-2">
-                    {aiActive && (
-                      <>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAiCodeAction(node, false);
-                          }}
-                          className="text-purple-400 hover:underline flex items-center gap-0.5"
-                        >
-                          <Sparkles className="w-2.5 h-2.5" /> Explain
-                        </button>
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onAiCodeAction(node, true);
-                          }}
-                          className="text-emerald-400 hover:underline"
-                        >
-                          Refactor
-                        </button>
-                      </>
-                    )}
                     <button
                       onClick={(e) => {
                         e.stopPropagation();

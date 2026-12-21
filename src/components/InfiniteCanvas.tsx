@@ -7,12 +7,10 @@ import {
   Copy,
   Edit3,
   Focus,
+  FolderOpen,
   Link2,
-  Map as MapIcon,
-  Maximize,
+  Maximize2,
   MessageSquare,
-  Minus,
-  Plus,
   Send,
   Sparkles,
   Trash2,
@@ -21,19 +19,25 @@ import {
 import {
   AlignmentGuide,
   BoardConnector,
+  CARD_PALETTE,
   CanvasComment,
   CanvasNode,
   CanvasToolMode,
+  ConnectorStyle,
   EmojiReactionEvent,
   FreehandStroke,
   GridStyle,
+  MIRO_STICKY_PALETTE,
   NodeLink,
   PortSide,
   RemoteCursor,
+  ShapeKind,
   StrokePoint,
   TransformKind,
 } from '../types';
+import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
 import { portWorldPosition } from '../utils/transformEngine';
+import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
 import { NodeCard } from './NodeCard';
 
 interface InfiniteCanvasProps {
@@ -65,7 +69,6 @@ interface InfiniteCanvasProps {
   selectedConnectorId: string | null;
   spotlightNodeId: string | null;
   isSpacePressed: boolean;
-  aiActive: boolean;
   presentationActive: boolean;
   presentationIndex: number;
   presentationTotal: number;
@@ -73,9 +76,12 @@ interface InfiniteCanvasProps {
   onCommitViewport: () => void;
   onSelectNodes: (ids: Set<string>) => void;
   onSelectConnector: (id: string | null) => void;
+  onUpdateConnector?: (updated: BoardConnector) => void;
+  onDeleteConnector?: (id: string) => void;
   onMoveNodes: (updater: (prev: CanvasNode[]) => CanvasNode[]) => void;
   onPushUndo: () => void;
   onCommitNodes: (nodes: CanvasNode[]) => void;
+  onUpdateSingleNode?: (updated: CanvasNode, recordUndo?: boolean) => void;
   onAddConnector: (fromId: string, fromPort: PortSide, toId: string, toPort: PortSide) => void;
   onAddStroke: (points: StrokePoint[], isHighlighter: boolean) => void;
   onOpenEditor: (id: string) => void;
@@ -87,20 +93,13 @@ interface InfiniteCanvasProps {
   onAlignSelected: () => void;
   onDeleteSelected: () => void;
   onTransformSelected: (kind: TransformKind) => void;
-  onAiSummarize: () => void;
-  onAiExpand: (node: CanvasNode) => void;
-  onAiCodeAction: (node: CanvasNode, refactor: boolean) => void;
   onCopyText: (text: string) => void;
-  onFitToScreen: () => void;
-  onResetZoom: () => void;
   onStepPresentation: (delta: number) => void;
   onExitPresentation: () => void;
   onDropFiles: (files: FileList, worldPos: { x: number; y: number }) => void;
   onDropShape?: (shapeData: { type: string; shapeKind?: string; title?: string }, worldPos: { x: number; y: number }) => void;
   onQuickCreateConnected?: (fromId: string, fromPort: PortSide, worldPos: { x: number; y: number }) => void;
-  onBringToFront?: (ids: Set<string>) => void;
-  onSendToBack?: (ids: Set<string>) => void;
-  onToggleLock?: (ids: Set<string>) => void;
+  onCanvasInteract?: () => void;
   onChangeSelectedColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
@@ -135,7 +134,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   selectedConnectorId,
   spotlightNodeId,
   isSpacePressed,
-  aiActive,
   presentationActive,
   presentationIndex,
   presentationTotal,
@@ -143,9 +141,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onCommitViewport,
   onSelectNodes,
   onSelectConnector,
+  onUpdateConnector,
+  onDeleteConnector,
   onMoveNodes,
   onPushUndo,
   onCommitNodes,
+  onUpdateSingleNode,
   onAddConnector,
   onAddStroke,
   onOpenEditor,
@@ -157,28 +158,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onAlignSelected,
   onDeleteSelected,
   onTransformSelected,
-  onAiSummarize,
-  onAiExpand,
-  onAiCodeAction,
   onCopyText,
-  onFitToScreen,
-  onResetZoom,
   onStepPresentation,
   onExitPresentation,
   onDropFiles,
   onDropShape,
   onQuickCreateConnected,
-  onBringToFront,
-  onSendToBack,
-  onToggleLock,
+  onCanvasInteract,
   onChangeSelectedColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [showMinimap, setShowMinimap] = useState(true);
   const [showSelectionColors, setShowSelectionColors] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId?: string } | null>(null);
+  const [showShapePicker, setShowShapePicker] = useState(false);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
@@ -260,9 +253,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    onCanvasInteract?.();
+    setShowSelectionColors(false);
+    setShowShapePicker(false);
     onSelectConnector(null);
 
     const world = screenToWorld(e.clientX, e.clientY);
+
+    // Right-click always performs Select / Marquee Box Select
+    if (e.button === 2) {
+      interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
+      setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+      return;
+    }
 
     if (isSpacePressed || e.button === 1 || toolMode === 'PAN') {
       interactionRef.current = { type: 'PAN', startX: e.clientX, startY: e.clientY, startPan: pan };
@@ -297,8 +300,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
 
-    // Default SELECT background drag pans smoothly; single click clears selection
-    onSelectNodes(new Set());
+    // Left Click on empty canvas moves/pans the board; clicking without dragging clears selection
     interactionRef.current = { type: 'PAN', startX: e.clientX, startY: e.clientY, startPan: pan };
   };
 
@@ -452,7 +454,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     if (!st.type) return;
 
     if (st.type === 'PAN') {
-      onCommitViewport();
+      if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 4) {
+        onSelectNodes(new Set());
+      } else {
+        onCommitViewport();
+      }
     } else if (st.type === 'DRAG_NODE' && st.nodeOrigins) {
       setGuides([]);
       if (st.undoPushed) {
@@ -470,12 +476,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       const maxX = Math.max(boxRect.x1, boxRect.x2);
       const minY = Math.min(boxRect.y1, boxRect.y2);
       const maxY = Math.max(boxRect.y1, boxRect.y2);
-      const hitIds = new Set(
-        nodes
-          .filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY)
-          .map((n) => n.id)
-      );
-      onSelectNodes(hitIds);
+      if (maxX - minX < 5 && maxY - minY < 5) {
+        const hit = [...nodes]
+          .reverse()
+          .find((n) => maxX >= n.x && maxX <= n.x + n.width && maxY >= n.y && maxY <= n.y + n.height);
+        onSelectNodes(hit ? new Set([hit.id]) : new Set());
+      } else {
+        const hitIds = new Set(
+          nodes
+            .filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY)
+            .map((n) => n.id)
+        );
+        onSelectNodes(hitIds);
+      }
       setBoxRect(null);
     } else if (st.type === 'STROKE') {
       if (toolMode === 'LASER') {
@@ -547,24 +560,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       ref={containerRef}
       onWheel={handleWheel}
       onPointerDown={(e) => {
-        setContextMenu(null);
         handleBackgroundPointerDown(e);
       }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        const rect = containerRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const world = screenToWorld(e.clientX, e.clientY);
-        const hit = [...nodes].reverse().find(
-          (n) => world.x >= n.x && world.x <= n.x + n.width && world.y >= n.y && world.y <= n.y + n.height
-        );
-        if (hit && !selectedNodeIds.has(hit.id)) {
-          onSelectNodes(new Set([hit.id]));
-        }
-        setContextMenu({ x: e.clientX - rect.left, y: e.clientY - rect.top, nodeId: hit?.id });
-      }}
+      onContextMenu={(e) => e.preventDefault()}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -788,11 +788,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             isSelected={selectedNodeIds.has(node.id)}
             isDimmed={spotlightSet !== null && !spotlightSet.has(node.id)}
             backlinksCount={backlinksCount}
-            aiActive={aiActive}
             presentationActive={presentationActive}
             votingActive={votingActive}
             onVoteNode={onVoteNode}
             onSelect={(id, additive) => {
+              onCanvasInteract?.();
+              onSelectConnector(null);
               if (additive) {
                 const next = new Set(selectedNodeIds);
                 if (next.has(id)) next.delete(id);
@@ -849,7 +850,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             onOpenPdfFullscreen={onOpenPdfFullscreen}
             onSpotlightToggle={onSpotlightToggle}
             onCopyText={onCopyText}
-            onAiCodeAction={onAiCodeAction}
           />
         );
       })}
@@ -1071,302 +1071,376 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         </div>
       ))}
 
-      {/* Floating Transform Selection + Quick Actions Bar (Top-Center to avoid Minimap/Zoom overlap) */}
-      {!presentationActive && selectedNodeIds.size > 0 && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className={`absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-2xl border px-3 py-2 shadow-2xl backdrop-blur-md flex flex-col items-center gap-1.5 max-w-[94vw] ${
-            darkTheme
-              ? 'bg-[#18191D]/92 border-[#3F424B] text-slate-100'
-              : 'bg-white/95 border-slate-200 text-slate-900'
-          }`}
-        >
-          {selectedNodeIds.size >= 2 && (
-            <div className="flex flex-wrap items-center justify-center gap-1.5">
-              <span className="flex items-center gap-1 text-xs font-semibold text-amber-400 mr-1">
-                <Sparkles className="w-3.5 h-3.5" /> Transform ({selectedNodeIds.size}):
-              </span>
-              <button
-                onClick={() => onTransformSelected('MIND_MAP')}
-                className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 text-xs font-semibold"
-              >
-                → Mind Map
-              </button>
-              <button
-                onClick={() => onTransformSelected('FLOWCHART')}
-                className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 text-xs font-semibold"
-              >
-                → Flowchart
-              </button>
-              <button
-                onClick={() => onTransformSelected('PRESENTATION')}
-                className="px-2.5 py-1 rounded-lg bg-violet-500/20 text-violet-300 hover:bg-violet-500/30 text-xs font-semibold"
-              >
-                → Slides
-              </button>
-              {aiActive && (
-                <button
-                  onClick={onAiSummarize}
-                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-semibold"
-                >
-                  AI Summary
-                </button>
-              )}
-            </div>
-          )}
+      {/* Contextual Toolbar Directly BELOW ("down of") the Selected Element / Group */}
+      {!presentationActive && selectedNodeIds.size > 0 && (() => {
+        const selectedArr = nodes.filter((n) => selectedNodeIds.has(n.id));
+        if (selectedArr.length === 0) return null;
+        const minX = Math.min(...selectedArr.map((n) => n.x));
+        const maxX = Math.max(...selectedArr.map((n) => n.x + n.width));
+        const maxY = Math.max(...selectedArr.map((n) => n.y + n.height));
+        const cw = containerRef.current?.clientWidth ?? 1200;
+        const ch = containerRef.current?.clientHeight ?? 720;
+        const rawCenterX = ((minX + maxX) / 2) * zoom + pan.x;
+        const rawBottomY = maxY * zoom + pan.y + 10;
+        const barLeft = Math.max(185, Math.min(cw - 185, rawCenterX));
+        const barTop = Math.max(12, Math.min(ch - 64, rawBottomY));
+        const isSticky = singleSelected?.type === 'NOTE' && !!singleSelected.stickyFillHex;
+        const paletteColors = isSticky
+          ? [...MIRO_STICKY_PALETTE]
+          : CARD_PALETTE.map((c) => c.hex);
 
-          <div className="flex flex-wrap items-center justify-center gap-1 text-xs relative">
-            {onChangeSelectedColor && (
-              <div className="relative">
-                <button
-                  onClick={() => setShowSelectionColors((v) => !v)}
-                  className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1.5 font-medium"
-                  title="Fill / Accent Color"
-                >
-                  <span
-                    style={{
-                      backgroundColor:
-                        singleSelected?.stickyFillHex || singleSelected?.colorHex || '#FA7811',
-                    }}
-                    className="w-3.5 h-3.5 rounded-full border border-black/20"
-                  />
-                  <span>Color</span>
-                </button>
-                {showSelectionColors && (
-                  <div className="absolute top-9 left-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[#6B7280] mb-1.5">
-                      Pick Color
-                    </div>
-                    <div className="grid grid-cols-6 gap-1.5">
-                      {[
-                        '#FA7811', '#2888FA', '#635DFF', '#10B981', '#FB7185', '#F59E0B',
-                        '#B723F6', '#475569', '#FFF9B1', '#D4F5DD', '#B6E8FF', '#D8C7FF',
-                        '#FFCCE5', '#FDBA74', '#86EFAC', '#60A5FA', '#FFFFFF', '#334155',
-                      ].map((hex) => (
-                        <button
-                          key={hex}
-                          onClick={() => {
-                            onChangeSelectedColor(hex);
-                            setShowSelectionColors(false);
-                          }}
-                          style={{ backgroundColor: hex }}
-                          className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
-                          title={hex}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {onAdjustSelectedFontSize && onToggleSelectedBold && (
-              <>
-                <button
-                  onClick={() => onAdjustSelectedFontSize(-2)}
-                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/20 font-semibold"
-                  title="Decrease Font Size"
-                >
-                  A-
-                </button>
-                <button
-                  onClick={() => onAdjustSelectedFontSize(2)}
-                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/20 font-semibold"
-                  title="Increase Font Size"
-                >
-                  A+
-                </button>
-                <button
-                  onClick={() => onToggleSelectedBold()}
-                  className={`px-2 py-1 rounded-lg hover:bg-slate-500/20 font-bold ${
-                    singleSelected?.fontWeight === 'bold' ? 'bg-slate-500/20' : ''
-                  }`}
-                  title="Toggle Bold"
-                >
-                  B
-                </button>
-                <div className="w-px h-4 bg-slate-400/30 mx-0.5" />
-              </>
-            )}
-
-            {singleSelected ? (
-              <>
-                <button onClick={() => onOpenEditor(singleSelected.id)} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
-                  <Edit3 className="w-3.5 h-3.5" /> Edit
-                </button>
-                <button onClick={() => onOpenLinkPicker(singleSelected.id)} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
-                  <Link2 className="w-3.5 h-3.5" /> Link
-                </button>
-                <button onClick={() => onSpotlightToggle(singleSelected.id)} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
-                  <Focus className="w-3.5 h-3.5" /> {spotlightNodeId === singleSelected.id ? 'Unfocus' : 'Spotlight'}
-                </button>
-                {aiActive && (
-                  <button onClick={() => onAiExpand(singleSelected)} className="px-2 py-1 rounded-lg hover:bg-purple-500/20 text-purple-300 flex items-center gap-1">
-                    <Sparkles className="w-3.5 h-3.5" /> Expand AI
-                  </button>
-                )}
-              </>
-            ) : (
-              <button onClick={onAlignSelected} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
-                <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" /> Align Row
-              </button>
-            )}
-            <button onClick={onDuplicateSelected} className="px-2 py-1 rounded-lg hover:bg-slate-500/20 flex items-center gap-1">
-              <Copy className="w-3.5 h-3.5" /> Duplicate
-            </button>
-            <button onClick={onDeleteSelected} className="px-2 py-1 rounded-lg hover:bg-rose-500/20 text-rose-400 flex items-center gap-1">
-              <Trash2 className="w-3.5 h-3.5" /> Delete
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Right-click Context Menu */}
-      {contextMenu && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          style={{ left: contextMenu.x, top: contextMenu.y }}
-          className={`absolute z-50 w-48 rounded-xl border py-1.5 shadow-2xl text-xs ${
-            darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-[#DFE3E8] text-[#282C33]'
-          }`}
-        >
-          {contextMenu.nodeId || selectedNodeIds.size > 0 ? (
-            <>
-              <button
-                onClick={() => {
-                  const id = contextMenu.nodeId || Array.from(selectedNodeIds)[0];
-                  setContextMenu(null);
-                  if (id) onOpenEditor(id);
-                }}
-                className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
-              >
-                Edit Properties
-              </button>
-              <button
-                onClick={() => { setContextMenu(null); onDuplicateSelected(); }}
-                className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
-              >
-                Duplicate
-              </button>
-              {onBringToFront && (
-                <button
-                  onClick={() => { setContextMenu(null); onBringToFront(selectedNodeIds); }}
-                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
-                >
-                  Bring to Front
-                </button>
-              )}
-              {onSendToBack && (
-                <button
-                  onClick={() => { setContextMenu(null); onSendToBack(selectedNodeIds); }}
-                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
-                >
-                  Send to Back
-                </button>
-              )}
-              {onToggleLock && (
-                <button
-                  onClick={() => { setContextMenu(null); onToggleLock(selectedNodeIds); }}
-                  className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left"
-                >
-                  Toggle Lock
-                </button>
-              )}
-              <hr className="my-1 border-slate-500/20" />
-              <button
-                onClick={() => { setContextMenu(null); onDeleteSelected(); }}
-                className="w-full px-3 py-1.5 hover:bg-rose-500/15 text-rose-500 text-left"
-              >
-                Delete
-              </button>
-            </>
-          ) : (
-            <>
-              <button onClick={() => { setContextMenu(null); onFitToScreen(); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
-                Fit to Screen
-              </button>
-              <button onClick={() => { setContextMenu(null); onResetZoom(); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
-                Reset Zoom (100%)
-              </button>
-              <button onClick={() => { setContextMenu(null); onSelectNodes(new Set(nodes.map((n) => n.id))); }} className="w-full px-3 py-1.5 hover:bg-sky-500/15 text-left">
-                Select All (Ctrl+A)
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Collapsible Minimap + Zoom Controls */}
-      {!presentationActive && (
-        <div
-          onPointerDown={(e) => e.stopPropagation()}
-          className="absolute bottom-4 right-4 z-30 flex flex-col items-end gap-2"
-        >
-          {showMinimap && (
-            <div
-              className={`rounded-xl border p-1.5 shadow-xl backdrop-blur-md ${
-                darkTheme ? 'bg-[#18191D]/90 border-[#3F424B]' : 'bg-white/90 border-slate-200'
-              }`}
-            >
-              <MinimapSvg
-                nodes={nodes}
-                pan={pan}
-                zoom={zoom}
-                viewW={containerRef.current?.clientWidth ?? 1280}
-                viewH={containerRef.current?.clientHeight ?? 800}
-              />
-            </div>
-          )}
-
+        return (
           <div
-            className={`rounded-xl border px-1.5 py-1 shadow-xl backdrop-blur-md flex items-center gap-1 text-xs ${
-              darkTheme ? 'bg-[#18191D]/90 border-[#3F424B] text-slate-200' : 'bg-white/95 border-slate-200 text-slate-800'
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{ left: barLeft, top: barTop, transform: 'translateX(-50%)' }}
+            className={`absolute z-40 rounded-xl border px-2.5 py-1.5 shadow-2xl backdrop-blur-md flex items-center gap-1.5 text-xs whitespace-nowrap max-w-[92vw] ${
+              darkTheme
+                ? 'bg-[#18191D]/95 border-[#3F424B] text-slate-100'
+                : 'bg-white/95 border-[#DFE3E8] text-[#282C33]'
             }`}
           >
+            {selectedArr.length >= 2 ? (
+              <>
+                <span className="text-[11px] font-bold text-[#FA7811] px-1">
+                  {selectedArr.length} selected:
+                </span>
+                <button
+                  onClick={() => onTransformSelected('MIND_MAP')}
+                  className="px-2 py-1 rounded-lg bg-amber-500/15 text-[#B45309] hover:bg-amber-500/25 font-semibold"
+                >
+                  → Mind Map
+                </button>
+                <button
+                  onClick={() => onTransformSelected('FLOWCHART')}
+                  className="px-2 py-1 rounded-lg bg-sky-500/15 text-[#1071E5] hover:bg-sky-500/25 font-semibold"
+                >
+                  → Flowchart
+                </button>
+                <button
+                  onClick={() => onTransformSelected('PRESENTATION')}
+                  className="px-2 py-1 rounded-lg bg-violet-500/15 text-[#635DFF] hover:bg-violet-500/25 font-semibold"
+                >
+                  → Slides
+                </button>
+                <button onClick={onAlignSelected} className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1">
+                  <AlignHorizontalJustifyCenter className="w-3.5 h-3.5" /> Align
+                </button>
+                <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Duplicate">
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" title="Delete">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            ) : singleSelected && (
+              <>
+                {/* CODE BOX SETTINGS */}
+                {singleSelected.type === 'CODE' && (
+                  <>
+                    <select
+                      value={singleSelected.codeLanguage}
+                      onChange={(e) => {
+                        if (onUpdateSingleNode) {
+                          onUpdateSingleNode({ ...singleSelected, codeLanguage: e.target.value, updatedAt: Date.now() }, true);
+                        }
+                      }}
+                      className="rounded border border-slate-400/35 bg-transparent px-1.5 py-0.5 text-[11px] font-semibold outline-none"
+                      title="Code Language"
+                    >
+                      {SUPPORTED_CODE_LANGUAGES.map((lang) => (
+                        <option key={lang} value={lang} className="text-slate-900">
+                          {lang.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      onClick={() => onCopyText(singleSelected.content)}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      title="Copy Code"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy
+                    </button>
+                    <button
+                      onClick={() => onOpenEditor(singleSelected.id)}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      title="Edit Code"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Edit
+                    </button>
+                  </>
+                )}
+
+                {/* TEXT BOX SETTINGS */}
+                {singleSelected.type === 'TEXT' && onAdjustSelectedFontSize && onToggleSelectedBold && (
+                  <>
+                    <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Text">
+                      A-
+                    </button>
+                    <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Text">
+                      A+
+                    </button>
+                    <button
+                      onClick={onToggleSelectedBold}
+                      className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 font-bold ${
+                        singleSelected.fontWeight === 'bold' ? 'bg-slate-500/15' : ''
+                      }`}
+                      title="Bold"
+                    >
+                      B
+                    </button>
+                  </>
+                )}
+
+                {/* SHAPE SETTINGS */}
+                {singleSelected.type === 'SHAPE' && (
+                  <>
+                    <div className="relative">
+                      <button
+                        onClick={() => {
+                          setShowShapePicker((v) => !v);
+                          setShowSelectionColors(false);
+                        }}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium"
+                        title="Switch Shape"
+                      >
+                        Shape ▾
+                      </button>
+                      {showShapePicker && (
+                        <div className="absolute top-9 left-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-3 gap-1">
+                          {([
+                            ['RECTANGLE', '▭'],
+                            ['ROUNDED_RECT', '▢'],
+                            ['DIAMOND', '◇'],
+                            ['CIRCLE', '○'],
+                            ['PILL', '⬭'],
+                            ['DATABASE', '⛁'],
+                          ] as [ShapeKind, string][]).map(([sk, glyph]) => (
+                            <button
+                              key={sk}
+                              onClick={() => {
+                                if (onUpdateSingleNode) {
+                                  onUpdateSingleNode({ ...singleSelected, shapeKind: sk, updatedAt: Date.now() }, true);
+                                }
+                                setShowShapePicker(false);
+                              }}
+                              className={`py-1.5 rounded-lg text-base hover:bg-[#FFF7ED] ${
+                                singleSelected.shapeKind === sk ? 'bg-[#FFF7ED] text-[#AB4200]' : ''
+                              }`}
+                            >
+                              {glyph}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {onAdjustSelectedFontSize && (
+                      <>
+                        <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Label">
+                          A-
+                        </button>
+                        <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Label">
+                          A+
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+
+                {/* STICKY NOTE SETTINGS */}
+                {isSticky && onAdjustSelectedFontSize && (
+                  <>
+                    <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Smaller Text">
+                      A-
+                    </button>
+                    <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold" title="Larger Text">
+                      A+
+                    </button>
+                  </>
+                )}
+
+                {/* NOTE / IMAGE / VOICE EDIT BUTTON */}
+                {(singleSelected.type === 'NOTE' && !isSticky) || singleSelected.type === 'IMAGE' || singleSelected.type === 'VOICE' ? (
+                  <button
+                    onClick={() => onOpenEditor(singleSelected.id)}
+                    className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                  >
+                    <Edit3 className="w-3.5 h-3.5" /> Edit
+                  </button>
+                ) : null}
+
+                {/* PDF PAGE SETTINGS */}
+                {singleSelected.type === 'PDF' && (
+                  <>
+                    <button
+                      onClick={() => {
+                        if (onUpdateSingleNode && singleSelected.pdfPage > 0) {
+                          onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage - 1 }, false);
+                        }
+                      }}
+                      className="p-1 rounded hover:bg-slate-500/15"
+                      title="Previous Page"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[11px] font-semibold px-1">
+                      {singleSelected.pdfPage + 1}/{Math.max(1, singleSelected.pdfPageCount)}
+                    </span>
+                    <button
+                      onClick={() => {
+                        if (onUpdateSingleNode && singleSelected.pdfPage + 1 < singleSelected.pdfPageCount) {
+                          onUpdateSingleNode({ ...singleSelected, pdfPage: singleSelected.pdfPage + 1 }, false);
+                        }
+                      }}
+                      className="p-1 rounded hover:bg-slate-500/15"
+                      title="Next Page"
+                    >
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      onClick={() => onOpenPdfFullscreen(singleSelected.id)}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" /> Read
+                    </button>
+                  </>
+                )}
+
+                {/* FRAME SETTINGS */}
+                {singleSelected.type === 'FRAME' && (
+                  <>
+                    <button
+                      onClick={() => onOpenSubBoard(singleSelected)}
+                      className="px-2 py-1 rounded-lg bg-[#2888FA]/15 text-[#1071E5] hover:bg-[#2888FA]/25 font-semibold flex items-center gap-1"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" /> Open
+                    </button>
+                    <button
+                      onClick={() => onOpenEditor(singleSelected.id)}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Rename
+                    </button>
+                  </>
+                )}
+
+                {/* COLOR PICKER FOR ALL COLORABLE NODES */}
+                {singleSelected.type !== 'PDF' && onChangeSelectedColor && (
+                  <div className="relative">
+                    <button
+                      onClick={() => {
+                        setShowSelectionColors((v) => !v);
+                        setShowShapePicker(false);
+                      }}
+                      className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                      title="Color"
+                    >
+                      <span
+                        style={{ backgroundColor: singleSelected.stickyFillHex || singleSelected.colorHex }}
+                        className="w-3.5 h-3.5 rounded-full border border-black/20"
+                      />
+                    </button>
+                    {showSelectionColors && (
+                      <div className="absolute top-9 left-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-6 gap-1.5">
+                        {paletteColors.slice(0, 18).map((hex) => (
+                          <button
+                            key={hex}
+                            onClick={() => {
+                              onChangeSelectedColor(hex);
+                              setShowSelectionColors(false);
+                            }}
+                            style={{ backgroundColor: hex }}
+                            className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
+                          />
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <button onClick={() => onOpenLinkPicker(singleSelected.id)} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Cross-Board Link">
+                  <Link2 className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => onSpotlightToggle(singleSelected.id)}
+                  className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${spotlightNodeId === singleSelected.id ? 'text-[#FA7811]' : ''}`}
+                  title="Spotlight"
+                >
+                  <Focus className="w-3.5 h-3.5" />
+                </button>
+                <button onClick={onDuplicateSelected} className="p-1.5 rounded-lg hover:bg-slate-500/15" title="Duplicate">
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                <button onClick={onDeleteSelected} className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500" title="Delete">
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Inline Contextual Toolbar BELOW Selected Connector (SVG Shapes Instead of Names) */}
+      {!presentationActive && selectedConnectorId && (() => {
+        const conn = connectors.find((c) => c.id === selectedConnectorId);
+        if (!conn) return null;
+        const fNode = nodesMap.get(conn.fromNodeId);
+        const tNode = nodesMap.get(conn.toNodeId);
+        if (!fNode || !tNode) return null;
+        const sW = portWorldPosition(fNode, conn.fromPort);
+        const eW = portWorldPosition(tNode, conn.toPort);
+        const mx = ((sW.x + eW.x) / 2) * zoom + pan.x;
+        const my = ((sW.y + eW.y) / 2) * zoom + pan.y + 18;
+        const cw = containerRef.current?.clientWidth ?? 1200;
+        const ch = containerRef.current?.clientHeight ?? 720;
+
+        return (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            style={{
+              left: Math.max(160, Math.min(cw - 160, mx)),
+              top: Math.max(12, Math.min(ch - 56, my)),
+              transform: 'translateX(-50%)',
+            }}
+            className="absolute z-40 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] px-2 py-1 shadow-2xl flex items-center gap-1 text-xs"
+          >
+            {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+              <button
+                key={st}
+                onClick={() => onUpdateConnector?.({ ...conn, style: st })}
+                className={`p-1 rounded-lg ${
+                  conn.style === st ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-[#F2F3F5] text-[#282C33]'
+                }`}
+                title="Change Line Shape"
+              >
+                <ConnectorLineShapeIcon style={st} className="w-7 h-4" />
+              </button>
+            ))}
+            <div className="w-px h-4 bg-slate-300 mx-0.5" />
             <button
-              onClick={() => {
-                const vw = containerRef.current?.clientWidth ?? 1200;
-                const vh = containerRef.current?.clientHeight ?? 800;
-                const nz = Math.max(0.05, zoom * 0.85);
-                const wx = (vw / 2 - pan.x) / zoom;
-                const wy = (vh / 2 - pan.y) / zoom;
-                onChangePanZoom({ x: vw / 2 - wx * nz, y: vh / 2 - wy * nz }, nz);
-              }}
-              className="p-1 rounded hover:bg-slate-500/20"
-              title="Zoom Out"
+              onClick={() => onUpdateConnector?.({ ...conn, hasArrowHead: !conn.hasArrowHead })}
+              className={`px-2 py-1 rounded-lg font-semibold ${conn.hasArrowHead ? 'bg-[#282C33] text-white' : 'hover:bg-[#F2F3F5]'}`}
+              title="Toggle Arrowhead"
             >
-              <Minus className="w-3.5 h-3.5" />
+              →
             </button>
-            <button onClick={onResetZoom} className="px-1.5 py-0.5 rounded hover:bg-slate-500/20 font-semibold" title="Reset Zoom (100%)">
-              {Math.round(zoom * 100)}%
-            </button>
+            {CARD_PALETTE.slice(0, 4).map((c) => (
+              <button
+                key={c.hex}
+                onClick={() => onUpdateConnector?.({ ...conn, colorHex: c.hex })}
+                style={{ backgroundColor: c.hex }}
+                className="w-4 h-4 rounded-full border border-black/15"
+              />
+            ))}
             <button
-              onClick={() => {
-                const vw = containerRef.current?.clientWidth ?? 1200;
-                const vh = containerRef.current?.clientHeight ?? 800;
-                const nz = Math.min(5, zoom * 1.18);
-                const wx = (vw / 2 - pan.x) / zoom;
-                const wy = (vh / 2 - pan.y) / zoom;
-                onChangePanZoom({ x: vw / 2 - wx * nz, y: vh / 2 - wy * nz }, nz);
-              }}
-              className="p-1 rounded hover:bg-slate-500/20"
-              title="Zoom In"
+              onClick={() => onDeleteConnector?.(conn.id)}
+              className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-500"
+              title="Delete Connector"
             >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <button onClick={onFitToScreen} className="p-1 rounded hover:bg-slate-500/20" title="Fit to Screen">
-              <Maximize className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setShowMinimap((v) => !v)}
-              className={`p-1 rounded hover:bg-slate-500/20 ${showMinimap ? 'text-sky-400' : ''}`}
-              title="Toggle Minimap"
-            >
-              <MapIcon className="w-3.5 h-3.5" />
+              <Trash2 className="w-3.5 h-3.5" />
             </button>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Presentation Mode Overlay */}
       {presentationActive && (
@@ -1400,54 +1474,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         </div>
       )}
     </div>
-  );
-};
-
-const MinimapSvg: React.FC<{
-  nodes: CanvasNode[];
-  pan: { x: number; y: number };
-  zoom: number;
-  viewW: number;
-  viewH: number;
-}> = ({ nodes, pan, zoom, viewW, viewH }) => {
-  const minX = Math.min(-200, ...(nodes.length ? nodes.map((n) => n.x) : [0]));
-  const minY = Math.min(-200, ...(nodes.length ? nodes.map((n) => n.y) : [0]));
-  const maxX = Math.max(1000, ...(nodes.length ? nodes.map((n) => n.x + n.width) : [800]));
-  const maxY = Math.max(800, ...(nodes.length ? nodes.map((n) => n.y + n.height) : [600]));
-
-  const w = 150;
-  const h = 96;
-  const scale = Math.min(w / Math.max(400, maxX - minX), h / Math.max(300, maxY - minY));
-
-  const vx = (-pan.x / zoom - minX) * scale;
-  const vy = (-pan.y / zoom - minY) * scale;
-  const vw = (viewW / zoom) * scale;
-  const vh = (viewH / zoom) * scale;
-
-  return (
-    <svg width={w} height={h}>
-      {nodes.map((n) => (
-        <rect
-          key={n.id}
-          x={(n.x - minX) * scale}
-          y={(n.y - minY) * scale}
-          width={Math.max(4, n.width * scale)}
-          height={Math.max(3, n.height * scale)}
-          fill={n.colorHex}
-          opacity={0.85}
-          rx={1}
-        />
-      ))}
-      <rect
-        x={Math.max(0, Math.min(w - 10, vx))}
-        y={Math.max(0, Math.min(h - 8, vy))}
-        width={Math.max(10, Math.min(w, vw))}
-        height={Math.max(8, Math.min(h, vh))}
-        fill="none"
-        stroke="#38BDF8"
-        strokeWidth={1.5}
-      />
-    </svg>
   );
 };
 

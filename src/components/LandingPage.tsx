@@ -29,18 +29,18 @@ const USE_CASES = [
     tools: ['Flowchart', 'Swimlanes', 'Freehand Ink'],
   },
   {
-    id: 'ai',
-    title: 'AI-generated diagrams',
-    desc: 'Turn text prompts or messy sticky notes into structured diagrams in seconds using built-in AI.',
-    bullets: ['Prompt-to-diagram process design', 'Zero-account hybrid AI (WebGPU / Ollama / BYO Key)', 'One-click selection summarize & expand'],
-    tools: ['Atlas AI', 'WebGPU', 'Ollama'],
+    id: 'collab',
+    title: 'Real-time team whiteboarding',
+    desc: 'Co-create live with colored collaborator cursors, sticky notes, reactions, timers, and pinned canvas comments.',
+    bullets: ['Live collaborator cursors & dot voting', 'Laser pointer, 5m timer & emoji reactions', 'Shareable board links & 6-digit Join IDs'],
+    tools: ['Live Cursors', 'Reactions', 'Comments'],
   },
   {
     id: 'org',
     title: 'Org and team planning',
-    desc: 'Align teams around clear hierarchies, weekly planners, roadmaps, and Kanban boards.',
-    bullets: ['Switch Canvas, Kanban & Table views', 'Nested Sub-Board frames for deep planning', 'Interactive checklists & tags'],
-    tools: ['Kanban', 'Table View', 'Sub-Boards'],
+    desc: 'Align teams around clear hierarchies, weekly planners, roadmaps, and nested sub-boards.',
+    bullets: ['Nested Sub-Board frames for deep planning', 'Interactive checklists & color tags', 'One-click transform to Mind Map or Slides'],
+    tools: ['Sub-Boards', 'Checklists', 'Slides'],
   },
   {
     id: 'tech',
@@ -60,10 +60,10 @@ const USE_CASES = [
 
 const CAPABILITIES = [
   {
-    id: 'ai',
-    label: 'Atlas AI',
-    headline: 'Accelerate diagramming with intelligent prompts — free',
-    body: 'Generate flowcharts, summarize selections, expand brainstorm branches, and ask questions directly about your active canvas.',
+    id: 'collab',
+    label: 'Live Collaboration',
+    headline: 'Collaborate in real time with cursors, reactions & comments',
+    body: 'See collaborator cursors live, pin comments on any shape, run dot voting or 5-minute timers, and share links with one click.',
   },
   {
     id: 'data',
@@ -97,7 +97,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onOpenTemplateAfterAuth,
 }) => {
   const [activeUseCase, setActiveUseCase] = useState(0);
-  const [activeCapability, setActiveCapability] = useState('ai');
+  const [activeCapability, setActiveCapability] = useState('collab');
   const [showDemoModal, setShowDemoModal] = useState(false);
 
   const curCap = CAPABILITIES.find((c) => c.id === activeCapability) ?? CAPABILITIES[0];
@@ -321,27 +321,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="rounded-xl border border-slate-600 bg-[#1E2126] p-5 shadow-2xl">
               <div className="rounded-lg bg-white text-[#282C33] p-5 shadow-lg max-w-md mx-auto">
                 <div className="flex items-center gap-2 font-bold text-sm mb-3">
-                  <Sparkles className="w-4 h-4 text-[#2888FA]" />
-                  <span>Atlas AI</span>
-                  <span className="ml-auto px-2 py-0.5 rounded bg-[#EEF2FF] text-[#635DFF] text-[10px] font-bold">
+                  <Users className="w-4 h-4 text-[#2888FA]" />
+                  <span>Live Collaboration &amp; Google Drive</span>
+                  <span className="ml-auto px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">
                     INCLUDED FREE
                   </span>
                 </div>
                 <div className="rounded border border-[#DFE3E8] bg-[#FAFBFC] p-3 text-xs text-[#4B5563] mb-3">
-                  &ldquo;Design a customer onboarding process with automated verification and fallback review&rdquo;
+                  Sign in with Google, save boards to your Google Drive <code>AtlasBoard/</code> folder, and co-edit live with cursors, reactions, and comments.
                 </div>
                 <div className="flex flex-wrap gap-2">
                   <button
                     onClick={() => onGoLogin()}
                     className="px-2.5 py-1.5 rounded border border-[#DFE3E8] hover:border-[#FA7811] text-xs font-medium"
                   >
-                    Design a process
+                    Start Free Workspace
                   </button>
                   <button
                     onClick={() => onGoLogin()}
                     className="px-2.5 py-1.5 rounded border border-[#DFE3E8] hover:border-[#FA7811] text-xs font-medium"
                   >
-                    Summarize selection
+                    Try Live Facilitation
                   </button>
                 </div>
               </div>
@@ -482,7 +482,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <Users className="w-10 h-10 text-[#635DFF]" />
               <div className="text-xs font-semibold text-[#282C33]">All Features Unlocked Free</div>
               <div className="text-[11px] text-[#6B7280] text-center">
-                Real-time multiplayer cursors, Google Drive AtlasBoard/ folder sync, multi-page tabs, and AI tools.
+                Real-time multiplayer cursors, Google Drive AtlasBoard/ folder sync, multi-page tabs, and smart connectors.
               </div>
             </div>
           </div>

@@ -1,20 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  BoxSelect,
-  BrainCircuit,
   Check,
   Cloud,
   ClipboardPaste,
   Code2,
-  Columns3,
   Eraser,
   Eye,
   FileText,
   Flame,
   FolderPlus,
-  Grid,
-  Hand,
   HelpCircle,
   Highlighter,
   History,
@@ -22,23 +17,22 @@ import {
   LayoutGrid,
   Link2,
   LogOut,
+  Maximize,
   Menu,
   MessageSquare,
   Mic,
-  Moon,
+  Minus,
   MousePointer2,
   PanelLeft,
   PenTool,
   Plus,
   Presentation,
-  Radio,
   Redo2,
   Search,
+  Settings,
   Share2,
   Smile,
-  Sparkles,
   StickyNote,
-  Sun,
   Timer,
   Type,
   Undo2,
@@ -47,12 +41,9 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AiChatMessage,
-  AiSettings,
   Board,
   BoardConnector,
   BoardSnapshot,
-  BoardViewMode,
   CARD_PALETTE,
   CanvasComment,
   CanvasNode,
@@ -88,8 +79,10 @@ import {
   fetchSharedBoardFromCloud,
   publishBoardToCloud,
 } from './services/realtimeCollab';
-import { CloudSetupModal, MiroStickyPopover, ShareBoardModal } from './components/CloudSyncModals';
-import { DEFAULT_AI_SETTINGS, dbStore } from './storage/indexedDb';
+import { MiroStickyPopover, ShareBoardModal } from './components/CloudSyncModals';
+import { BoardSettingsModal } from './components/BoardSettingsModal';
+import { ConnectorLineShapeIcon } from './components/ConnectorLineShapeIcon';
+import { dbStore } from './storage/indexedDb';
 import {
   clearSession,
   getActiveSessionUser,
@@ -106,13 +99,6 @@ import {
   importBoardFromAtlasZip,
   triggerDownload,
 } from './utils/exportArchive';
-import {
-  buildNodesContext,
-  collectAiCompletion,
-  requestExpandIdeas,
-  requestSemanticTransform,
-  streamAiCompletion,
-} from './ai/aiEngine';
 import { LandingPage } from './components/LandingPage';
 import { AuthScreen } from './components/AuthScreen';
 import { DocumentsHome, HomeFolderView } from './components/DocumentsHome';
@@ -120,18 +106,14 @@ import { InfiniteCanvas } from './components/InfiniteCanvas';
 import { AtlasIconMark } from './components/AtlasBrand';
 import {
   BacklinksPanel,
-  ConnectorEditorModal,
   ExportBackupModal,
   FullscreenPdfModal,
   GlobalSearchModal,
-  KanbanView,
   LinkPickerModal,
   NodeEditorModal,
   SnapshotsModal,
-  TableView,
   TemplatesModal,
 } from './components/BoardPanels';
-import { AiChatPanel, AiSettingsModal } from './components/AiPanels';
 
 type AppRoute =
   | { view: 'landing' }
@@ -192,8 +174,8 @@ export function App() {
   const [zoom, setZoom] = useState(1);
 
   const [toolMode, setToolMode] = useState<CanvasToolMode>('SELECT');
-  const [viewMode, setViewMode] = useState<BoardViewMode>('CANVAS');
   const [gridStyle, setGridStyle] = useState<GridStyle>('SQUARE');
+  const [snapToGrid, setSnapToGrid] = useState(true);
   const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('BEZIER');
   const [penColor, setPenColor] = useState('#FA7811');
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
@@ -205,7 +187,7 @@ export function App() {
   // Google Drive & Online Real-Time Collaboration state
   const [driveConnected, setDriveConnected] = useState(() => Boolean(getValidDriveAccessToken()));
   const [driveSyncing, setDriveSyncing] = useState(false);
-  const [showCloudSetup, setShowCloudSetup] = useState(false);
+  const [showBoardSettings, setShowBoardSettings] = useState(false);
   const [cloudSynced, setCloudSynced] = useState(false);
   const [boardComments, setBoardComments] = useState<CanvasComment[]>([]);
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
@@ -228,15 +210,13 @@ export function App() {
   const collabSessionRef = useRef<CollabRoomSession | null>(null);
   const clientIdRef = useRef(uid());
 
-  // Modals & side panels
+  // Modals & selectors
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [fullscreenPdfNodeId, setFullscreenPdfNodeId] = useState<string | null>(null);
   const [showSearch, setShowSearch] = useState(false);
   const [showTemplates, setShowTemplates] = useState(false);
   const [showSnapshots, setShowSnapshots] = useState(false);
   const [showExport, setShowExport] = useState(false);
-  const [showAiSettings, setShowAiSettings] = useState(false);
-  const [showAiChat, setShowAiChat] = useState(false);
   const [showBacklinks, setShowBacklinks] = useState(false);
   const [linkPickerNodeId, setLinkPickerNodeId] = useState<string | null>(null);
   const [showShareDialog, setShowShareDialog] = useState(false);
@@ -244,7 +224,21 @@ export function App() {
   const [docTitleDraft, setDocTitleDraft] = useState('');
   const [showConnectorPopover, setShowConnectorPopover] = useState(false);
   const [showPenPopover, setShowPenPopover] = useState(false);
-  const [showBottomViewMenu, setShowBottomViewMenu] = useState(false);
+  const [showTextPopover, setShowTextPopover] = useState(false);
+  const [showFramePopover, setShowFramePopover] = useState(false);
+  const [showMediaPopover, setShowMediaPopover] = useState(false);
+
+  const closeAllToolPopovers = useCallback(() => {
+    setShowStickyPopover(false);
+    setShowShapeDrawer(false);
+    setShowTextPopover(false);
+    setShowConnectorPopover(false);
+    setShowFramePopover(false);
+    setShowMediaPopover(false);
+    setShowPenPopover(false);
+    setShowBurgerMenu(false);
+    setShowFacilitationPopover(false);
+  }, []);
 
   // Presentation mode
   const [presentationActive, setPresentationActive] = useState(false);
@@ -257,11 +251,6 @@ export function App() {
   const voiceChunksRef = useRef<Blob[]>([]);
   const voiceStartRef = useRef<number>(0);
 
-  // AI state
-  const [aiSettings, setAiSettings] = useState<AiSettings>(DEFAULT_AI_SETTINGS);
-  const [aiChatMessages, setAiChatMessages] = useState<AiChatMessage[]>([]);
-  const [aiStreamingBuffer, setAiStreamingBuffer] = useState('');
-  const [aiBusy, setAiBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   const undoMapRef = useRef<Map<string, SnapshotPayload[]>>(new Map());
@@ -310,13 +299,15 @@ export function App() {
   // Bootstrap app
   useEffect(() => {
     (async () => {
-      const [user, savedTheme, savedAi] = await Promise.all([
+      const [user, savedTheme, savedGrid, savedSnap] = await Promise.all([
         getActiveSessionUser(),
         dbStore.getPref<boolean>('darkTheme'),
-        dbStore.getPref<AiSettings>('aiSettings'),
+        dbStore.getPref<GridStyle>('gridStyle'),
+        dbStore.getPref<boolean>('snapToGrid'),
       ]);
       if (savedTheme !== undefined) setDarkTheme(savedTheme);
-      if (savedAi) setAiSettings(savedAi);
+      if (savedGrid !== undefined) setGridStyle(savedGrid);
+      if (savedSnap !== undefined) setSnapToGrid(savedSnap);
 
       const { bList } = await reloadWorkspaceData();
       setCurrentUser(user);
@@ -387,7 +378,7 @@ export function App() {
     async (targetBoard: Board, silent = false) => {
       const tok = getValidDriveAccessToken();
       if (!tok) {
-        if (!silent) setShowCloudSetup(true);
+        if (!silent) showToast('Sign in with Google to sync directly to Google Drive');
         return;
       }
       setDriveSyncing(true);
@@ -460,7 +451,7 @@ export function App() {
 
   const handleConnectGoogleDrive = useCallback(async () => {
     if (!hasGoogleClientId()) {
-      setShowCloudSetup(true);
+      showToast('Google Sign-In is already active in workspace mode');
       return;
     }
     try {
@@ -671,7 +662,7 @@ export function App() {
 
   const focusOnNode = useCallback(
     (node: CanvasNode, targetZoom = 1) => {
-      const vw = window.innerWidth - (showShapeDrawer ? 224 : 0) - (showBacklinks ? 304 : 0) - (showAiChat ? 320 : 0);
+      const vw = window.innerWidth - (showShapeDrawer ? 224 : 0) - (showBacklinks ? 304 : 0);
       const vh = window.innerHeight - 130;
       const nz = Math.min(2, Math.max(0.25, targetZoom));
       const nx = vw / 2 - (node.x + node.width / 2) * nz;
@@ -680,11 +671,11 @@ export function App() {
       setPan({ x: nx, y: ny });
       void commitViewport({ x: nx, y: ny }, nz);
     },
-    [showShapeDrawer, showBacklinks, showAiChat, commitViewport]
+    [showShapeDrawer, showBacklinks, commitViewport]
   );
 
   const openDocument = useCallback(
-    async (boardId: string, options?: { focusNodeId?: string; openAi?: boolean }) => {
+    async (boardId: string, options?: { focusNodeId?: string }) => {
       if (activeBoardId) await commitViewport();
       const b = allBoards.find((x) => x.id === boardId);
       if (!b) return;
@@ -697,14 +688,11 @@ export function App() {
       setSelectedConnectorId(null);
       setSpotlightNodeId(null);
       setEditingNodeId(null);
+      closeAllToolPopovers();
       setPan({ x: b.viewportX, y: b.viewportY });
       setZoom(b.viewportZoom || 1);
       navigate({ view: 'document', documentId: b.id });
 
-      if (options?.openAi) {
-        setShowAiChat(true);
-        if (aiSettings.mode === 'DISABLED') setShowAiSettings(true);
-      }
       if (options?.focusNodeId) {
         const target = allNodes.find((n) => n.id === options.focusNodeId);
         if (target) {
@@ -713,11 +701,11 @@ export function App() {
         }
       }
     },
-    [activeBoardId, allBoards, allNodes, aiSettings.mode, commitViewport, focusOnNode, navigate]
+    [activeBoardId, allBoards, allNodes, commitViewport, focusOnNode, navigate, closeAllToolPopovers]
   );
 
   const createBlankBoard = useCallback(
-    async (folderId?: string | null, openAiOnLaunch = false) => {
+    async (folderId?: string | null) => {
       if (!currentUser) return;
       const now = Date.now();
       const nb: Board = {
@@ -745,12 +733,8 @@ export function App() {
       setPan({ x: 0, y: 0 });
       setZoom(1);
       navigate({ view: 'document', documentId: nb.id });
-      if (openAiOnLaunch) {
-        setShowAiChat(true);
-        if (aiSettings.mode === 'DISABLED') setShowAiSettings(true);
-      }
     },
-    [currentUser, aiSettings.mode, navigate]
+    [currentUser, navigate]
   );
 
   const createFromTemplate = useCallback(
@@ -1040,25 +1024,7 @@ export function App() {
       await createSnapshot(`Before ${kind.toLowerCase().replace('_', ' ')}`);
       pushUndo();
 
-      let workingNodes = selected;
-      let edgeLabels = new Map<string, string>();
-      if (aiSettings.mode !== 'DISABLED' && kind !== 'PRESENTATION') {
-        setAiBusy(true);
-        try {
-          const plan = await requestSemanticTransform(aiSettings, kind, selected);
-          if (plan.length > 0) {
-            const titleMap = new Map(plan.map((p) => [p.nodeId, p.title]));
-            edgeLabels = new Map(plan.map((p) => [p.nodeId, p.edgeLabel ?? '']));
-            workingNodes = selected.map((n) => ({ ...n, title: titleMap.get(n.id) || n.title }));
-          }
-        } catch {
-          // fallback offline
-        } finally {
-          setAiBusy(false);
-        }
-      }
-
-      const res = transformSelectionOffline(kind, activeBoardId, workingNodes, boardConnectors);
+      const res = transformSelectionOffline(kind, activeBoardId, selected, boardConnectors);
       const updatedMap = new Map(res.updatedNodes.map((n) => [n.id, n]));
       const nextNodes = boardNodes.map((n) => updatedMap.get(n.id) ?? n);
 
@@ -1066,8 +1032,7 @@ export function App() {
       if (res.newConnectors.length > 0) {
         const selIds = new Set(res.updatedNodes.map((n) => n.id));
         const kept = boardConnectors.filter((c) => !(selIds.has(c.fromNodeId) && selIds.has(c.toNodeId)));
-        const labeled = res.newConnectors.map((c) => ({ ...c, label: edgeLabels.get(c.toNodeId) || c.label }));
-        nextConns = [...kept, ...labeled];
+        nextConns = [...kept, ...res.newConnectors];
       }
 
       await applyBoardPayload(activeBoardId, { nodes: nextNodes, connectors: nextConns, strokes: boardStrokes });
@@ -1085,7 +1050,6 @@ export function App() {
     [
       boardNodes,
       selectedNodeIds,
-      aiSettings,
       activeBoardId,
       boardConnectors,
       boardStrokes,
@@ -1107,7 +1071,7 @@ export function App() {
       }
       const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement;
       const modalOpen = Boolean(
-        editingNodeId || showSearch || showTemplates || showSnapshots || showExport || showAiSettings || fullscreenPdfNodeId || showShareDialog
+        editingNodeId || showSearch || showTemplates || showSnapshots || showExport || showBoardSettings || fullscreenPdfNodeId || showShareDialog
       );
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
@@ -1172,7 +1136,7 @@ export function App() {
     showTemplates,
     showSnapshots,
     showExport,
-    showAiSettings,
+    showBoardSettings,
     fullscreenPdfNodeId,
     showShareDialog,
     presentationActive,
@@ -1259,11 +1223,12 @@ export function App() {
           driveSyncing={driveSyncing}
           onSyncGoogleDrive={() => void syncAllFromGoogleDrive()}
           onConnectGoogleDrive={() => void handleConnectGoogleDrive()}
-          onOpenCloudSettings={() => setShowCloudSetup(true)}
+          onOpenCloudSettings={() => setShowBoardSettings(true)}
+          onOpenBoardSettings={() => setShowBoardSettings(true)}
           onSelectFolder={(folderId) => navigate({ view: 'home', folderId })}
-        onOpenBoard={(id, openAi) => void openDocument(id, { openAi })}
-        onCreateBlankBoard={(folderId, openAi) => void createBlankBoard(folderId, openAi)}
-        onCreateFromTemplate={(tpl) => void createFromTemplate(tpl)}
+          onOpenBoard={(id) => void openDocument(id)}
+          onCreateBlankBoard={(folderId) => void createBlankBoard(folderId)}
+          onCreateFromTemplate={(tpl) => void createFromTemplate(tpl)}
         onCreateFolder={async (name) => {
           const f: Folder = {
             id: uid(),
@@ -1366,23 +1331,39 @@ export function App() {
           navigate({ view: 'login' });
         }}
       />
-        {showCloudSetup && (
-          <CloudSetupModal
-            driveConnected={driveConnected}
-            onConnectDrive={handleConnectGoogleDrive}
-            onSyncDrive={syncAllFromGoogleDrive}
-            onClose={() => {
-              setDriveConnected(Boolean(getValidDriveAccessToken()));
-              setShowCloudSetup(false);
+        {showBoardSettings && (
+          <BoardSettingsModal
+            gridStyle={gridStyle}
+            snapToGrid={snapToGrid}
+            darkTheme={darkTheme}
+            showRemoteCursors={showRemoteCursors}
+            defaultConnectorStyle={defaultConnectorStyle}
+            onChangeGridStyle={(g) => {
+              setGridStyle(g);
+              void dbStore.setPref('gridStyle', g);
             }}
+            onToggleSnapToGrid={() => {
+              setSnapToGrid((v) => {
+                void dbStore.setPref('snapToGrid', !v);
+                return !v;
+              });
+            }}
+            onToggleDarkTheme={() => {
+              setDarkTheme((v) => {
+                void dbStore.setPref('darkTheme', !v);
+                return !v;
+              });
+            }}
+            onToggleShowRemoteCursors={() => setShowRemoteCursors((v) => !v)}
+            onChangeDefaultConnectorStyle={setDefaultConnectorStyle}
+            onClose={() => setShowBoardSettings(false)}
           />
         )}
       </>
     );
   }
 
-  // Route 4: Lucidchart-Exact Diagramming Editor (#/document/:id)
-  const aiActive = aiSettings.mode !== 'DISABLED';
+  // Route 4: Diagramming Editor (#/document/:id)
   const canUndo = (undoMapRef.current.get(activeBoardId)?.length ?? 0) > 0 && undoTick >= 0;
   const canRedo = (redoMapRef.current.get(activeBoardId)?.length ?? 0) > 0 && undoTick >= 0;
   const userInitials = currentUser.name
@@ -1518,96 +1499,47 @@ export function App() {
                   <Menu className="w-4 h-4" />
                 </button>
                 {showBurgerMenu && (
-                  <div className="absolute left-0 mt-1.5 w-60 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
-                    <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                      Board View
-                    </div>
-                    <div className="px-3 py-1 flex gap-1">
-                      {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
-                        <button
-                          key={vm}
-                          onClick={() => {
-                            setViewMode(vm);
-                            setShowBurgerMenu(false);
-                          }}
-                          className={`flex-1 py-1 rounded text-[11px] font-semibold ${
-                            viewMode === vm ? 'bg-[#282C33] text-white' : 'bg-[#FAFBFC] hover:bg-[#F2F3F5] text-[#282C33]'
-                          }`}
-                        >
-                          {vm[0] + vm.slice(1).toLowerCase()}
-                        </button>
-                      ))}
-                    </div>
-                    <hr className="my-1 border-[#F2F3F5]" />
+                  <div className="absolute left-0 mt-1.5 w-56 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl py-1.5 z-50 text-xs">
                     <button
-                      onClick={() => { setShowBurgerMenu(false); setShowSearch(true); }}
+                      onClick={() => { closeAllToolPopovers(); setShowSearch(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <Search className="w-3.5 h-3.5 text-[#282C33]" /> Find on Canvas (Ctrl+F)
                     </button>
                     <button
-                      onClick={() => { setShowBurgerMenu(false); setShowBacklinks((v) => !v); }}
+                      onClick={() => { closeAllToolPopovers(); setShowBacklinks((v) => !v); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <Link2 className="w-3.5 h-3.5 text-[#AB4200]" /> {showBacklinks ? 'Hide Backlinks Panel' : 'Backlinks Panel'}
                     </button>
                     <button
-                      onClick={() => { setShowBurgerMenu(false); setShowTemplates(true); }}
+                      onClick={() => { closeAllToolPopovers(); setShowTemplates(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <LayoutGrid className="w-3.5 h-3.5 text-[#FA7811]" /> Templates Library
                     </button>
                     <button
-                      onClick={() => { setShowBurgerMenu(false); setShowSnapshots(true); }}
+                      onClick={() => { closeAllToolPopovers(); setShowSnapshots(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <History className="w-3.5 h-3.5 text-[#635DFF]" /> Version History
                     </button>
                     <button
-                      onClick={() => {
-                        setGridStyle((g) => (g === 'SQUARE' ? 'DOT' : g === 'DOT' ? 'NONE' : 'SQUARE'));
-                      }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2"><Grid className="w-3.5 h-3.5 text-slate-600" /> Canvas Grid</span>
-                      <span className="text-[10px] font-bold text-[#2888FA]">{gridStyle[0] + gridStyle.slice(1).toLowerCase()}</span>
-                    </button>
-                    <button
-                      onClick={async () => {
-                        const next = !darkTheme;
-                        setDarkTheme(next);
-                        await dbStore.setPref('darkTheme', next);
-                      }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2">
-                        {darkTheme ? <Sun className="w-3.5 h-3.5 text-amber-500" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />} Theme
-                      </span>
-                      <span className="text-[10px] font-bold text-[#6B7280]">{darkTheme ? 'Dark' : 'Light'}</span>
-                    </button>
-                    <button
-                      onClick={() => { setShowBurgerMenu(false); setShowAiSettings(true); }}
-                      className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center justify-between"
-                    >
-                      <span className="flex items-center gap-2"><BrainCircuit className="w-3.5 h-3.5 text-[#2888FA]" /> Atlas AI Settings</span>
-                      <span className="text-[10px] font-bold text-[#6B7280]">{aiSettings.mode === 'DISABLED' ? 'Off' : 'On'}</span>
-                    </button>
-                    <button
-                      onClick={() => { setShowBurgerMenu(false); setShowExport(true); }}
+                      onClick={() => { closeAllToolPopovers(); setShowExport(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
                       <FileText className="w-3.5 h-3.5 text-emerald-600" /> Export (.atlas, PNG, PDF, MD)
                     </button>
                     <button
-                      onClick={() => { setShowBurgerMenu(false); setShowCloudSetup(true); }}
+                      onClick={() => { closeAllToolPopovers(); setShowBoardSettings(true); }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
                     >
-                      <Cloud className="w-3.5 h-3.5 text-[#2888FA]" /> Google Drive &amp; Cloud Setup
+                      <Settings className="w-3.5 h-3.5 text-[#282C33]" /> Board Settings
                     </button>
                     <hr className="my-1 border-[#F2F3F5]" />
                     <button
                       onClick={() => {
-                        setShowBurgerMenu(false);
+                        closeAllToolPopovers();
                         navigate({ view: 'home', folderId: 'recent' });
                       }}
                       className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] text-left flex items-center gap-2"
@@ -1618,20 +1550,21 @@ export function App() {
                 )}
               </div>
 
-              {/* Google Drive Sync Indicator */}
-              <button
-                onClick={() => {
-                  if (activeBoard && driveConnected) void syncSingleBoardToDrive(activeBoard);
-                  else setShowCloudSetup(true);
-                }}
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
-                title={driveConnected ? 'Save board to Google Drive AtlasBoard/ folder' : 'Connect Google Drive'}
-              >
-                <Cloud className={`w-4 h-4 ${driveConnected ? 'text-[#2888FA]' : 'opacity-50'} ${driveSyncing ? 'animate-pulse' : ''}`} />
-                <span className="hidden lg:inline">
-                  {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : driveConnected ? 'Save to Drive' : 'Cloud Setup'}
-                </span>
-              </button>
+              {/* Silent Google Drive Sync Indicator (only when signed in via Google Drive) */}
+              {driveConnected && (
+                <button
+                  onClick={() => {
+                    if (activeBoard) void syncSingleBoardToDrive(activeBoard);
+                  }}
+                  className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium"
+                  title="Save board to Google Drive AtlasBoard/ folder"
+                >
+                  <Cloud className={`w-4 h-4 text-[#2888FA] ${driveSyncing ? 'animate-pulse' : ''}`} />
+                  <span className="hidden lg:inline">
+                    {driveSyncing ? 'Syncing...' : activeBoard?.driveFileId ? 'Saved to Drive' : 'Save to Drive'}
+                  </span>
+                </button>
+              )}
             </div>
 
             {/* Right Cluster: Miro Facilitation + Cursors + Avatar + Present + Share + Copy Link */}
@@ -1856,35 +1789,30 @@ export function App() {
 
       {/* Main Editor Body */}
       <div className="flex-1 min-h-0 flex relative">
-        {/* Left Vertical Tool Rail + Collapsible Shape Library */}
-        {viewMode === 'CANVAS' && !presentationActive && (
+        {/* Left Vertical Tool Rail + Selector Popovers (Auto-Hide on Selection) */}
+        {!presentationActive && (
           <div className="flex h-full shrink-0 z-40">
-            {/* Exact Lucidchart + Miro Slim Vertical Tool Dock */}
             <div className={`w-12 border-r py-2 flex flex-col items-center gap-1 relative ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
               <button
-                onClick={() => setShowSearch(true)}
+                onClick={() => {
+                  closeAllToolPopovers();
+                  setShowSearch(true);
+                }}
                 className="w-9 h-9 rounded-lg bg-[#282C33] text-white flex items-center justify-center shadow-xs"
-                title="Search Shapes & Cards (Ctrl+F)"
+                title="Search Board (Ctrl+F)"
               >
                 <Search className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => {
-                  if (aiActive) setShowAiChat((v) => !v);
-                  else setShowAiSettings(true);
-                }}
-                className="w-9 h-9 rounded-lg bg-[#2888FA]/12 text-[#2888FA] flex items-center justify-center hover:bg-[#2888FA]/22"
-                title="Atlas AI"
-              >
-                <Sparkles className="w-4 h-4" />
               </button>
 
               <hr className="w-7 border-slate-500/20 my-0.5" />
 
-              {/* Cursor / Pan / Box Select */}
+              {/* Select / Move */}
               <button
-                onClick={() => setToolMode('SELECT')}
-                title="Select / Pan (V)"
+                onClick={() => {
+                  closeAllToolPopovers();
+                  setToolMode('SELECT');
+                }}
+                title="Left-Click Drag: Move Board · Right-Click: Select"
                 className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                   toolMode === 'SELECT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                 }`}
@@ -1892,10 +1820,14 @@ export function App() {
                 <MousePointer2 className="w-4 h-4" />
               </button>
 
-              {/* Miro Sticky Note (24 colors + Bulk Mode) */}
+              {/* Sticky Note Selector */}
               <button
-                onClick={() => setShowStickyPopover((v) => !v)}
-                title="Sticky Notes & Bulk Mode (N)"
+                onClick={() => {
+                  const next = !showStickyPopover;
+                  closeAllToolPopovers();
+                  setShowStickyPopover(next);
+                }}
+                title="Sticky Notes Selector"
                 className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                   showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
                 }`}
@@ -1903,10 +1835,14 @@ export function App() {
                 <StickyNote className="w-4 h-4" />
               </button>
 
-              {/* Shapes Drawer Toggle */}
+              {/* Shapes Selector */}
               <button
-                onClick={() => setShowShapeDrawer((v) => !v)}
-                title="Shapes Library (S)"
+                onClick={() => {
+                  const next = !showShapeDrawer;
+                  closeAllToolPopovers();
+                  setShowShapeDrawer(next);
+                }}
+                title="Shapes Selector"
                 className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                   showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                 }`}
@@ -1914,147 +1850,373 @@ export function App() {
                 <LayoutGrid className="w-4 h-4" />
               </button>
 
-              {/* Text Tool (T) */}
-              <button
-                onClick={() =>
-                  void addNode({
-                    type: 'TEXT',
-                    title: 'Heading or note text',
-                    colorHex: '#282C33',
-                    fontSize: 20,
-                    fontWeight: 'bold',
-                    width: 240,
-                    height: 60,
-                  })
-                }
-                title="Add Text Box (T)"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
-              >
-                <Type className="w-4 h-4" />
-              </button>
-
-              {/* Connector Style / Quick Connect Popover */}
+              {/* Text Selector (does NOT insert automatically; opens preset selector) */}
               <div className="relative">
                 <button
-                  onClick={() => setShowConnectorPopover((v) => !v)}
-                  title="Connector Line Style (drag any card port)"
+                  onClick={() => {
+                    const next = !showTextPopover;
+                    closeAllToolPopovers();
+                    setShowTextPopover(next);
+                  }}
+                  title="Text Style Selector (T)"
                   className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    showTextPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                   }`}
                 >
-                  <ArrowLeft className="w-4 h-4 rotate-[135deg]" />
+                  <Type className="w-4 h-4" />
                 </button>
-                {showConnectorPopover && (
+                {showTextPopover && (
                   <div
                     onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute left-12 top-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
                   >
                     <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                      Connector Line
+                      Text Selector
                     </div>
-                    {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+                    {[
+                      { label: 'Heading', fontSize: 28, weight: 'bold' as const, w: 300, h: 68, sample: 'Heading' },
+                      { label: 'Subheading', fontSize: 20, weight: 'bold' as const, w: 260, h: 58, sample: 'Subheading' },
+                      { label: 'Body Text', fontSize: 15, weight: 'normal' as const, w: 240, h: 54, sample: 'Body text' },
+                      { label: 'Caption Note', fontSize: 12, weight: 'normal' as const, w: 200, h: 48, sample: 'Caption note' },
+                    ].map((preset) => (
                       <button
-                        key={st}
+                        key={preset.label}
                         onClick={() => {
-                          setDefaultConnectorStyle(st);
-                          setShowConnectorPopover(false);
-                          showToast(`Connector: ${st[0] + st.slice(1).toLowerCase()} (drag any card port)`);
+                          closeAllToolPopovers();
+                          void addNode({
+                            type: 'TEXT',
+                            title: preset.sample,
+                            colorHex: '#282C33',
+                            fontSize: preset.fontSize,
+                            fontWeight: preset.weight,
+                            width: preset.w,
+                            height: preset.h,
+                          });
                         }}
-                        className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between ${
-                          defaultConnectorStyle === st ? 'bg-[#FFF7ED] text-[#AB4200] font-bold' : 'hover:bg-[#FAFBFC]'
-                        }`}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED] flex items-center justify-between"
                       >
-                        <span>{st[0] + st.slice(1).toLowerCase()}</span>
-                        {defaultConnectorStyle === st && <Check className="w-3.5 h-3.5" />}
+                        <span style={{ fontSize: Math.min(16, preset.fontSize * 0.65), fontWeight: preset.weight }}>
+                          {preset.label}
+                        </span>
+                        <span className="text-[10px] text-[#6B7280]">{preset.fontSize}px</span>
                       </button>
                     ))}
                   </div>
                 )}
               </div>
 
-              {/* Frame / Section */}
-              <button
-                onClick={() =>
-                  void addNode({
-                    type: 'FRAME',
-                    title: 'Section Frame',
-                    content: 'Double-click to drill into sub-board',
-                    shapeKind: 'FRAME',
-                    colorHex: '#2888FA',
-                    width: 340,
-                    height: 220,
-                  })
-                }
-                title="Add Frame / Sub-Board Container (F)"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
-              >
-                <FolderPlus className="w-4 h-4" />
-              </button>
-
-              {/* Image / Media Upload */}
-              <button
-                onClick={() => imageInputRef.current?.click()}
-                title="Insert Image / Media"
-                className="w-9 h-9 rounded-lg flex items-center justify-center hover:bg-slate-500/15"
-              >
-                <ImagePlus className="w-4 h-4" />
-              </button>
-
-              {/* Pen / Highlighter / Eraser / Select / Pan / Comment */}
-              {[
-                { mode: 'PEN' as CanvasToolMode, icon: PenTool, label: 'Freehand Pen (P)' },
-                { mode: 'HIGHLIGHTER' as CanvasToolMode, icon: Highlighter, label: 'Highlighter' },
-                { mode: 'ERASER' as CanvasToolMode, icon: Eraser, label: 'Stroke Eraser' },
-                { mode: 'BOX_SELECT' as CanvasToolMode, icon: BoxSelect, label: 'Marquee Box Select' },
-                { mode: 'PAN' as CanvasToolMode, icon: Hand, label: 'Pan Hand (Space+Drag)' },
-                { mode: 'COMMENT' as CanvasToolMode, icon: MessageSquare, label: 'Pin Comment (C)' },
-              ].map((t) => (
+              {/* Connector Line Shape Selector (SVG Shapes Instead of Names) */}
+              <div className="relative">
                 <button
-                  key={t.mode}
                   onClick={() => {
-                    setToolMode(t.mode);
-                    setShowPenPopover(t.mode === 'PEN' || t.mode === 'HIGHLIGHTER');
+                    const next = !showConnectorPopover;
+                    closeAllToolPopovers();
+                    setShowConnectorPopover(next);
                   }}
-                  title={t.label}
+                  title="Connector Line Shape"
                   className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                    toolMode === t.mode ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                    showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                   }`}
                 >
-                  <t.icon className="w-4 h-4" />
+                  <ConnectorLineShapeIcon style={defaultConnectorStyle} className="w-5 h-4" />
                 </button>
-              ))}
-
-              {showPenPopover && (toolMode === 'PEN' || toolMode === 'HIGHLIGHTER') && (
-                <div
-                  onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute left-14 bottom-24 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold">Ink Color</span>
-                    <button onClick={() => setShowPenPopover(false)}>
-                      <X className="w-3.5 h-3.5 text-[#6B7280]" />
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-4 gap-1.5">
-                    {CARD_PALETTE.map((c) => (
+                {showConnectorPopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute left-12 top-0 z-50 w-44 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-2 gap-1.5"
+                  >
+                    {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
                       <button
-                        key={c.hex}
-                        onClick={() => setPenColor(c.hex)}
-                        style={{ backgroundColor: c.hex }}
-                        className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
-                        title={c.name}
-                      />
+                        key={st}
+                        onClick={() => {
+                          setDefaultConnectorStyle(st);
+                          closeAllToolPopovers();
+                          showToast('Drag any card port to connect');
+                        }}
+                        className={`py-2 px-2 rounded-lg flex items-center justify-center border ${
+                          defaultConnectorStyle === st
+                            ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]'
+                            : 'border-[#DFE3E8] hover:bg-[#FAFBFC] text-[#282C33]'
+                        }`}
+                        title="Select line shape"
+                      >
+                        <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
+                      </button>
                     ))}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
+
+              {/* Frame Selector */}
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    const next = !showFramePopover;
+                    closeAllToolPopovers();
+                    setShowFramePopover(next);
+                  }}
+                  title="Frame Selector"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showFramePopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <FolderPlus className="w-4 h-4" />
+                </button>
+                {showFramePopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                  >
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                      Frame Selector
+                    </div>
+                    {[
+                      { label: 'Section Frame (16:9)', w: 420, h: 240 },
+                      { label: 'Sub-Board Container', w: 320, h: 190 },
+                      { label: 'Mobile Screen Frame', w: 220, h: 380 },
+                    ].map((fp) => (
+                      <button
+                        key={fp.label}
+                        onClick={() => {
+                          closeAllToolPopovers();
+                          void addNode({
+                            type: 'FRAME',
+                            title: fp.label,
+                            content: 'Double-click to open nested board',
+                            shapeKind: 'FRAME',
+                            colorHex: '#2888FA',
+                            width: fp.w,
+                            height: fp.h,
+                          });
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[#FFF7ED]"
+                      >
+                        {fp.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Cards & Media Selector (Note Card / Code Block / Image / Paste / PDF / Voice) */}
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    const next = !showMediaPopover;
+                    closeAllToolPopovers();
+                    setShowMediaPopover(next);
+                  }}
+                  title="Insert Cards & Media"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    showMediaPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  <ImagePlus className="w-4 h-4" />
+                </button>
+                {showMediaPopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute left-12 top-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 text-xs space-y-1"
+                  >
+                    <div className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+                      Cards &amp; Media
+                    </div>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        void addNode({
+                          type: 'NOTE',
+                          title: 'Note Card',
+                          content: 'Double-click to edit Markdown or checklists.',
+                          colorHex: '#FA7811',
+                          width: 250,
+                          height: 165,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <StickyNote className="w-3.5 h-3.5 text-[#FA7811]" /> Note Card
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        void addNode({
+                          type: 'CODE',
+                          title: 'Code Block',
+                          content: 'function process(input: string) {\n  return input.trim();\n}',
+                          colorHex: '#635DFF',
+                          width: 310,
+                          height: 185,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <Code2 className="w-3.5 h-3.5 text-[#635DFF]" /> Code Block
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        imageInputRef.current?.click();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-[#2888FA]" /> Image / Screenshot
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        void handlePasteClipboardImage();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <ClipboardPaste className="w-3.5 h-3.5 text-slate-500" /> Paste Clipboard Image
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        pdfInputRef.current?.click();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-rose-500" /> Embed PDF
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeAllToolPopovers();
+                        void toggleVoiceRecording();
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg hover:bg-[#FAFBFC] flex items-center gap-2 text-left"
+                    >
+                      <Mic className="w-3.5 h-3.5 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* ONE Pen Button (opens Pen / Highlighter / Eraser / Ink Colors selector) */}
+              <div className="relative">
+                <button
+                  onClick={() => {
+                    const next = !showPenPopover;
+                    closeAllToolPopovers();
+                    setShowPenPopover(next);
+                  }}
+                  title="Pen / Highlighter / Eraser (P)"
+                  className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                    toolMode === 'PEN' || toolMode === 'HIGHLIGHTER' || toolMode === 'ERASER' || showPenPopover
+                      ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                      : 'hover:bg-slate-500/15'
+                  }`}
+                >
+                  {toolMode === 'HIGHLIGHTER' ? (
+                    <Highlighter className="w-4 h-4" />
+                  ) : toolMode === 'ERASER' ? (
+                    <Eraser className="w-4 h-4" />
+                  ) : (
+                    <PenTool className="w-4 h-4" />
+                  )}
+                </button>
+                {showPenPopover && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className="absolute left-12 top-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2.5 text-xs space-y-2"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold">Drawing Tools</span>
+                      <button onClick={() => setShowPenPopover(false)}>
+                        <X className="w-3.5 h-3.5 text-[#6B7280]" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        onClick={() => {
+                          setToolMode('PEN');
+                          closeAllToolPopovers();
+                        }}
+                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                          toolMode === 'PEN' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                        }`}
+                      >
+                        <PenTool className="w-3.5 h-3.5" /> Pen
+                      </button>
+                      <button
+                        onClick={() => {
+                          setToolMode('HIGHLIGHTER');
+                          closeAllToolPopovers();
+                        }}
+                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                          toolMode === 'HIGHLIGHTER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                        }`}
+                      >
+                        <Highlighter className="w-3.5 h-3.5" /> Mark
+                      </button>
+                      <button
+                        onClick={() => {
+                          setToolMode('ERASER');
+                          closeAllToolPopovers();
+                        }}
+                        className={`py-1.5 rounded-lg border flex flex-col items-center gap-0.5 text-[10px] font-semibold ${
+                          toolMode === 'ERASER' ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8]'
+                        }`}
+                      >
+                        <Eraser className="w-3.5 h-3.5" /> Erase
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 pt-1">
+                      {CARD_PALETTE.map((c) => (
+                        <button
+                          key={c.hex}
+                          onClick={() => {
+                            setPenColor(c.hex);
+                            if (toolMode !== 'HIGHLIGHTER') setToolMode('PEN');
+                            closeAllToolPopovers();
+                          }}
+                          style={{ backgroundColor: c.hex }}
+                          className={`w-7 h-7 rounded-lg border ${penColor === c.hex ? 'ring-2 ring-[#2888FA] border-white' : 'border-black/15'}`}
+                          title={c.name}
+                        />
+                      ))}
+                    </div>
+                    {boardStrokes.length > 0 && (
+                      <button
+                        onClick={async () => {
+                          pushUndo();
+                          await applyBoardPayload(activeBoardId, { nodes: boardNodes, connectors: boardConnectors, strokes: [] });
+                          closeAllToolPopovers();
+                        }}
+                        className="w-full py-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 font-semibold"
+                      >
+                        Clear All Ink
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* Pin Comment */}
+              <button
+                onClick={() => {
+                  closeAllToolPopovers();
+                  setToolMode('COMMENT');
+                }}
+                title="Pin Comment (C)"
+                className={`w-9 h-9 rounded-lg flex items-center justify-center ${
+                  toolMode === 'COMMENT' ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                }`}
+              >
+                <MessageSquare className="w-4 h-4" />
+              </button>
 
               <button
-                onClick={() => setShowShapeDrawer((v) => !v)}
+                onClick={() => {
+                  const next = !showShapeDrawer;
+                  closeAllToolPopovers();
+                  setShowShapeDrawer(next);
+                }}
                 className={`mt-auto w-9 h-9 rounded-lg flex items-center justify-center ${
                   showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
                 }`}
-                title="Toggle Shapes & Media Drawer"
+                title="Toggle Shapes Selector"
               >
                 <PanelLeft className="w-4 h-4" />
               </button>
@@ -2062,6 +2224,7 @@ export function App() {
               {showStickyPopover && (
                 <MiroStickyPopover
                   onPickStickyColor={(hex) => {
+                    closeAllToolPopovers();
                     void addNode({
                       type: 'NOTE',
                       title: 'Sticky Note',
@@ -2073,6 +2236,7 @@ export function App() {
                     });
                   }}
                   onBulkCreateStickies={(lines, hex) => {
+                    closeAllToolPopovers();
                     const center = viewportCenterWorld();
                     const cols = Math.min(4, Math.max(1, Math.ceil(Math.sqrt(lines.length))));
                     const baseTop =
@@ -2105,560 +2269,380 @@ export function App() {
               )}
             </div>
 
-            {/* Lucidchart Shapes & Content Library Panel */}
+            {/* Shapes Selector Panel (Auto-Hides When Shape Selected) */}
             {showShapeDrawer && (
-              <div className={`w-64 border-r p-3 overflow-y-auto flex flex-col gap-4 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-                <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">Flowchart Shapes</div>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {SHAPE_LIBRARY.map((s) => (
-                      <button
-                        key={s.kind}
-                        draggable
-                        onDragStart={(e) => {
-                          e.dataTransfer.setData(
-                            'application/atlasboard-shape',
-                            JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
-                          );
-                        }}
-                        onClick={() =>
-                          void addNode({
-                            type: 'SHAPE',
-                            title: s.label,
-                            shapeKind: s.kind,
-                            colorHex: '#2888FA',
-                            width: s.kind === 'DIAMOND' ? 160 : 175,
-                            height: s.kind === 'DIAMOND' ? 115 : 85,
-                          })
-                        }
-                        className={`px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing ${
-                          darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
-                        }`}
-                        title={`Drag or click to add ${s.label}`}
-                      >
-                        <span className="text-base leading-none">{s.glyph}</span>
-                        <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
-                      </button>
-                    ))}
-                  </div>
+              <div className={`w-60 border-r p-3 overflow-y-auto flex flex-col gap-3 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-wider opacity-60">Shapes Selector</span>
+                  <button onClick={() => setShowShapeDrawer(false)} className="opacity-60 hover:opacity-100">
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 </div>
-
-                <div>
-                  <div className="text-[11px] font-bold uppercase tracking-wider opacity-60 mb-2">Rich Cards & Media</div>
-                  <div className="flex flex-col gap-1.5 text-xs">
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SHAPE_LIBRARY.map((s) => (
                     <button
-                      onClick={() => void addNode({ type: 'NOTE', title: 'Sticky Note', content: 'Double-click to edit Markdown or checklists.', colorHex: '#FA7811', width: 250, height: 165 })}
-                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
-                    >
-                      <StickyNote className="w-4 h-4 text-[#FA7811]" /> Sticky Note
-                    </button>
-                    <button
-                      onClick={() =>
+                      key={s.kind}
+                      draggable
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData(
+                          'application/atlasboard-shape',
+                          JSON.stringify({ type: 'SHAPE', shapeKind: s.kind, title: s.label })
+                        );
+                      }}
+                      onClick={() => {
+                        closeAllToolPopovers();
                         void addNode({
-                          type: 'CODE',
-                          title: 'Code Block',
-                          content: 'function process(input: string) {\n  return input.trim();\n}',
-                          colorHex: '#635DFF',
-                          width: 310,
-                          height: 185,
-                        })
-                      }
-                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
-                    >
-                      <Code2 className="w-4 h-4 text-[#635DFF]" /> Code Block
-                    </button>
-                    <button onClick={() => imageInputRef.current?.click()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
-                      <ImagePlus className="w-4 h-4 text-[#2888FA]" /> Image / Screenshot
-                    </button>
-                    <button onClick={() => void handlePasteClipboardImage()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
-                      <ClipboardPaste className="w-4 h-4 text-slate-500" /> Paste Image
-                    </button>
-                    <button onClick={() => pdfInputRef.current?.click()} className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left">
-                      <FileText className="w-4 h-4 text-rose-500" /> Embed PDF
-                    </button>
-                    <button
-                      onClick={() => void toggleVoiceRecording()}
-                      className={`px-2.5 py-2 rounded-lg border flex items-center gap-2 text-left ${
-                        isRecordingVoice ? 'border-rose-500 bg-rose-500/15 text-rose-500 font-bold' : 'border-slate-400/30 hover:border-[#FA7811]'
-                      }`}
-                    >
-                      <Mic className="w-4 h-4 text-rose-500" /> {isRecordingVoice ? 'Stop Recording' : 'Voice Memo'}
-                    </button>
-                    <button
-                      onClick={() =>
-                        void addNode({
-                          type: 'FRAME',
-                          title: 'Sub-Board Container',
-                          content: 'Double-click to open nested canvas',
-                          shapeKind: 'FRAME',
+                          type: 'SHAPE',
+                          title: s.label,
+                          shapeKind: s.kind,
                           colorHex: '#2888FA',
-                          width: 280,
-                          height: 175,
-                        })
-                      }
-                      className="px-2.5 py-2 rounded-lg border border-slate-400/30 hover:border-[#FA7811] flex items-center gap-2 text-left"
+                          width: s.kind === 'DIAMOND' ? 160 : 175,
+                          height: s.kind === 'DIAMOND' ? 115 : 85,
+                        });
+                      }}
+                      className={`px-1 py-2 rounded-lg border text-center hover:border-[#FA7811] flex flex-col items-center gap-1 cursor-grab active:cursor-grabbing ${
+                        darkTheme ? 'border-[#3F424B] bg-[#2B2D31]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+                      }`}
+                      title={`Drag or click to add ${s.label}`}
                     >
-                      <FolderPlus className="w-4 h-4 text-[#2888FA]" /> Sub-Board Frame
+                      <span className="text-base leading-none">{s.glyph}</span>
+                      <span className="text-[9.5px] leading-tight whitespace-nowrap">{s.label}</span>
                     </button>
-                  </div>
+                  ))}
                 </div>
               </div>
             )}
           </div>
         )}
 
-        {/* Center Canvas / Kanban / Table */}
+        {/* Center Canvas */}
         <div className="flex-1 min-w-0 h-full relative">
-          {viewMode === 'CANVAS' && (
-            <InfiniteCanvas
-              nodes={boardNodes}
-              connectors={boardConnectors}
-              strokes={boardStrokes}
-              nodeLinks={nodeLinks}
-              pan={pan}
-              zoom={zoom}
-              darkTheme={darkTheme}
-              toolMode={toolMode}
-              penColor={penColor}
-              penWidth={4}
-              snapToGrid={true}
-              gridStyle={gridStyle}
-              comments={boardComments}
-              remoteCursors={remoteCursors}
-              showRemoteCursors={showRemoteCursors}
-              reactions={reactions}
-              votingActive={votingActive}
-              onVoteNode={async (id) => {
-                const target = boardNodes.find((n) => n.id === id);
-                if (!target) return;
-                const u = { ...target, votes: (target.votes ?? 0) + 1, updatedAt: Date.now() };
-                const nextNodes = allNodes.map((n) => (n.id === id ? u : n));
-                setAllNodes(nextNodes);
-                await dbStore.saveNode(u);
-                broadcastCurrentBoard(nextNodes.filter((n) => n.boardId === activeBoardId));
-              }}
-              onAddCommentAt={async (worldPos, text) => {
-                const cm: CanvasComment = {
-                  id: uid(),
-                  boardId: activeBoardId,
-                  x: worldPos.x,
-                  y: worldPos.y,
-                  authorName: currentUser.name,
-                  authorPicture: currentUser.picture,
-                  text,
-                  resolved: false,
-                  replies: [],
-                  createdAt: Date.now(),
+          <InfiniteCanvas
+            nodes={boardNodes}
+            connectors={boardConnectors}
+            strokes={boardStrokes}
+            nodeLinks={nodeLinks}
+            pan={pan}
+            zoom={zoom}
+            darkTheme={darkTheme}
+            toolMode={toolMode}
+            penColor={penColor}
+            penWidth={4}
+            snapToGrid={snapToGrid}
+            gridStyle={gridStyle}
+            comments={boardComments}
+            remoteCursors={remoteCursors}
+            showRemoteCursors={showRemoteCursors}
+            reactions={reactions}
+            votingActive={votingActive}
+            onCanvasInteract={closeAllToolPopovers}
+            onVoteNode={async (id) => {
+              const target = boardNodes.find((n) => n.id === id);
+              if (!target) return;
+              const u = { ...target, votes: (target.votes ?? 0) + 1, updatedAt: Date.now() };
+              const nextNodes = allNodes.map((n) => (n.id === id ? u : n));
+              setAllNodes(nextNodes);
+              await dbStore.saveNode(u);
+              broadcastCurrentBoard(nextNodes.filter((n) => n.boardId === activeBoardId));
+            }}
+            onAddCommentAt={async (worldPos, text) => {
+              const cm: CanvasComment = {
+                id: uid(),
+                boardId: activeBoardId,
+                x: worldPos.x,
+                y: worldPos.y,
+                authorName: currentUser.name,
+                authorPicture: currentUser.picture,
+                text,
+                resolved: false,
+                replies: [],
+                createdAt: Date.now(),
+              };
+              const next = [...boardComments, cm];
+              setBoardComments(next);
+              await dbStore.setPref(`comments_${activeBoardId}`, next);
+              collabSessionRef.current?.sendComment(cm);
+              setToolMode('SELECT');
+            }}
+            onReplyComment={async (commentId, text) => {
+              const next = boardComments.map((c) =>
+                c.id === commentId
+                  ? {
+                      ...c,
+                      replies: [
+                        ...c.replies,
+                        { id: uid(), authorName: currentUser.name, text, createdAt: Date.now() },
+                      ],
+                    }
+                  : c,
+              );
+              setBoardComments(next);
+              await dbStore.setPref(`comments_${activeBoardId}`, next);
+              const updated = next.find((c) => c.id === commentId);
+              if (updated) collabSessionRef.current?.sendComment(updated);
+            }}
+            onToggleResolveComment={async (commentId) => {
+              const next = boardComments.map((c) =>
+                c.id === commentId ? { ...c, resolved: !c.resolved } : c,
+              );
+              setBoardComments(next);
+              await dbStore.setPref(`comments_${activeBoardId}`, next);
+              const updated = next.find((c) => c.id === commentId);
+              if (updated) collabSessionRef.current?.sendComment(updated);
+            }}
+            onDeleteComment={async (commentId) => {
+              const next = boardComments.filter((c) => c.id !== commentId);
+              setBoardComments(next);
+              await dbStore.setPref(`comments_${activeBoardId}`, next);
+            }}
+            onCursorMove={(worldPos, laserTrail) => {
+              collabSessionRef.current?.sendCursor(worldPos.x, worldPos.y, laserTrail);
+            }}
+            onDeleteStroke={async (strokeId) => {
+              pushUndo();
+              const nextStrokes = allStrokes.filter((s) => s.id !== strokeId);
+              setAllStrokes(nextStrokes);
+              await dbStore.deleteStroke(strokeId);
+            }}
+            selectedNodeIds={selectedNodeIds}
+            selectedConnectorId={selectedConnectorId}
+            spotlightNodeId={spotlightNodeId}
+            isSpacePressed={isSpacePressed}
+            presentationActive={presentationActive}
+            presentationIndex={presentationIndex}
+            presentationTotal={presentationSlideIds.length}
+            onChangePanZoom={(p, z) => { setPan(p); setZoom(z); }}
+            onCommitViewport={() => void commitViewport()}
+            onSelectNodes={(ids) => {
+              closeAllToolPopovers();
+              setSelectedNodeIds(ids);
+            }}
+            onSelectConnector={(id) => {
+              if (id) closeAllToolPopovers();
+              setSelectedConnectorId(id);
+            }}
+            onUpdateConnector={async (u) => {
+              pushUndo();
+              setAllConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
+              await dbStore.saveConnector(u);
+            }}
+            onDeleteConnector={async (id) => {
+              pushUndo();
+              setAllConnectors((prev) => prev.filter((c) => c.id !== id));
+              await dbStore.deleteConnector(id);
+              setSelectedConnectorId(null);
+            }}
+            onMoveNodes={(updater) => setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updater(boardNodes)])}
+            onPushUndo={pushUndo}
+            onCommitNodes={async (updatedBoardNodes) => {
+              setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updatedBoardNodes]);
+              await Promise.all(updatedBoardNodes.map((n) => dbStore.saveNode(n)));
+              broadcastCurrentBoard(updatedBoardNodes);
+            }}
+            onUpdateSingleNode={async (u, recordUndo = true) => {
+              if (recordUndo) pushUndo();
+              setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+              await dbStore.saveNode(u);
+              broadcastCurrentBoard(boardNodes.map((n) => (n.id === u.id ? u : n)));
+            }}
+            onAddConnector={async (fromNodeId, fromPort, toNodeId, toPort) => {
+              if (fromNodeId === toNodeId) return;
+              pushUndo();
+              const from = boardNodes.find((n) => n.id === fromNodeId);
+              const conn: BoardConnector = {
+                id: uid(),
+                boardId: activeBoardId,
+                fromNodeId,
+                toNodeId,
+                fromPort,
+                toPort,
+                label: '',
+                style: defaultConnectorStyle,
+                colorHex: from?.colorHex ?? '#64748B',
+                hasArrowHead: true,
+              };
+              setAllConnectors((prev) => [...prev, conn]);
+              await dbStore.saveConnector(conn);
+            }}
+            onAddStroke={async (points, isHighlighter) => {
+              pushUndo();
+              const stroke: FreehandStroke = {
+                id: uid(),
+                boardId: activeBoardId,
+                points,
+                colorHex: penColor,
+                strokeWidth: isHighlighter ? 14 : 4,
+                isHighlighter,
+                createdAt: Date.now(),
+              };
+              setAllStrokes((prev) => [...prev, stroke]);
+              await dbStore.saveStroke(stroke);
+            }}
+            onOpenEditor={setEditingNodeId}
+            onOpenSubBoard={async (frameNode) => {
+              if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
+                await openDocument(frameNode.subBoardId);
+                return;
+              }
+              const now = Date.now();
+              const sub: Board = {
+                id: uid(),
+                ownerId: currentUser.id,
+                title: frameNode.title || 'Sub-Board',
+                parentBoardId: activeBoardId,
+                parentNodeId: frameNode.id,
+                viewportX: 0,
+                viewportY: 0,
+                viewportZoom: 1,
+                createdAt: now,
+                updatedAt: now,
+              };
+              const updatedFrame = { ...frameNode, subBoardId: sub.id, updatedAt: now };
+              await dbStore.saveBoard(sub);
+              await dbStore.saveNode(updatedFrame);
+              setAllBoards((prev) => [...prev, sub]);
+              setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
+              setActiveBoardId(sub.id);
+              setPan({ x: 0, y: 0 });
+              setZoom(1);
+              navigate({ view: 'document', documentId: sub.id });
+            }}
+            onOpenPdfFullscreen={setFullscreenPdfNodeId}
+            onSpotlightToggle={(id) => setSpotlightNodeId((cur) => (cur === id ? null : id))}
+            onOpenLinkPicker={setLinkPickerNodeId}
+            onDuplicateSelected={async () => {
+              const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
+              if (!sel.length) return;
+              pushUndo();
+              const now = Date.now();
+              const copies = sel.map((n) => ({ ...n, id: uid(), x: n.x + 32, y: n.y + 32, subBoardId: null, createdAt: now, updatedAt: now }));
+              setAllNodes((prev) => [...prev, ...copies]);
+              setSelectedNodeIds(new Set(copies.map((c) => c.id)));
+              await Promise.all(copies.map((c) => dbStore.saveNode(c)));
+            }}
+            onAlignSelected={async () => {
+              const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
+              if (sel.length < 2) return;
+              pushUndo();
+              const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
+              let cx = sel[0].x;
+              const aligned = sel.map((n) => {
+                const u = { ...n, x: Math.round(cx / 20) * 20, y: avgY, updatedAt: Date.now() };
+                cx += n.width + 32;
+                return u;
+              });
+              const map = new Map(aligned.map((n) => [n.id, n]));
+              setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
+              await Promise.all(aligned.map((n) => dbStore.saveNode(n)));
+            }}
+            onDeleteSelected={() => void handleDeleteSelected()}
+            onTransformSelected={(k) => void handleTransformSelected(k)}
+            onCopyText={(t) => {
+              void navigator.clipboard?.writeText(t);
+              showToast('Copied to clipboard');
+            }}
+            onStepPresentation={(delta) => {
+              const next = Math.min(presentationSlideIds.length - 1, Math.max(0, presentationIndex + delta));
+              setPresentationIndex(next);
+              const node = boardNodes.find((n) => n.id === presentationSlideIds[next]);
+              if (node) focusOnNode(node, 1.15);
+            }}
+            onExitPresentation={() => setPresentationActive(false)}
+            onDropFiles={(files, worldPos) => void handleFilesAdded(files, worldPos)}
+            onDropShape={(shape, worldPos) => {
+              closeAllToolPopovers();
+              const sk = (shape.shapeKind as ShapeKind) || 'RECTANGLE';
+              const w = sk === 'DIAMOND' ? 160 : 175;
+              const h = sk === 'DIAMOND' ? 115 : 85;
+              void addNode({
+                type: 'SHAPE',
+                title: shape.title || 'Process',
+                shapeKind: sk,
+                colorHex: '#2888FA',
+                x: worldPos.x - w / 2,
+                y: worldPos.y - h / 2,
+                width: w,
+                height: h,
+              });
+            }}
+            onQuickCreateConnected={async (fromId, fromPort, worldPos) => {
+              const w = 175;
+              const h = 85;
+              const created = await addNode({
+                type: 'SHAPE',
+                title: 'Next Step',
+                shapeKind: 'ROUNDED_RECT',
+                colorHex: '#2888FA',
+                x: worldPos.x - w / 2,
+                y: worldPos.y - h / 2,
+                width: w,
+                height: h,
+              });
+              const opposite: Record<PortSide, PortSide> = { TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
+              const conn: BoardConnector = {
+                id: uid(),
+                boardId: activeBoardId,
+                fromNodeId: fromId,
+                toNodeId: created.id,
+                fromPort,
+                toPort: opposite[fromPort],
+                label: '',
+                style: defaultConnectorStyle,
+                colorHex: '#64748B',
+                hasArrowHead: true,
+              };
+              setAllConnectors((prev) => [...prev, conn]);
+              await dbStore.saveConnector(conn);
+            }}
+            onChangeSelectedColor={async (hex) => {
+              if (selectedNodeIds.size === 0) return;
+              pushUndo();
+              const updated = boardNodes.map((n) => {
+                if (!selectedNodeIds.has(n.id)) return n;
+                const isSticky = n.type === 'NOTE' && !!n.stickyFillHex;
+                return {
+                  ...n,
+                  colorHex: hex,
+                  ...(isSticky ? { stickyFillHex: hex } : {}),
+                  updatedAt: Date.now(),
                 };
-                const next = [...boardComments, cm];
-                setBoardComments(next);
-                await dbStore.setPref(`comments_${activeBoardId}`, next);
-                collabSessionRef.current?.sendComment(cm);
-                setToolMode('SELECT');
-              }}
-              onReplyComment={async (commentId, text) => {
-                const next = boardComments.map((c) =>
-                  c.id === commentId
-                    ? {
-                        ...c,
-                        replies: [
-                          ...c.replies,
-                          { id: uid(), authorName: currentUser.name, text, createdAt: Date.now() },
-                        ],
-                      }
-                    : c,
-                );
-                setBoardComments(next);
-                await dbStore.setPref(`comments_${activeBoardId}`, next);
-                const updated = next.find((c) => c.id === commentId);
-                if (updated) collabSessionRef.current?.sendComment(updated);
-              }}
-              onToggleResolveComment={async (commentId) => {
-                const next = boardComments.map((c) =>
-                  c.id === commentId ? { ...c, resolved: !c.resolved } : c,
-                );
-                setBoardComments(next);
-                await dbStore.setPref(`comments_${activeBoardId}`, next);
-                const updated = next.find((c) => c.id === commentId);
-                if (updated) collabSessionRef.current?.sendComment(updated);
-              }}
-              onDeleteComment={async (commentId) => {
-                const next = boardComments.filter((c) => c.id !== commentId);
-                setBoardComments(next);
-                await dbStore.setPref(`comments_${activeBoardId}`, next);
-              }}
-              onCursorMove={(worldPos, laserTrail) => {
-                collabSessionRef.current?.sendCursor(worldPos.x, worldPos.y, laserTrail);
-              }}
-              onDeleteStroke={async (strokeId) => {
-                pushUndo();
-                const nextStrokes = allStrokes.filter((s) => s.id !== strokeId);
-                setAllStrokes(nextStrokes);
-                await dbStore.deleteStroke(strokeId);
-              }}
-              selectedNodeIds={selectedNodeIds}
-              selectedConnectorId={selectedConnectorId}
-              spotlightNodeId={spotlightNodeId}
-              isSpacePressed={isSpacePressed}
-              aiActive={aiActive}
-              presentationActive={presentationActive}
-              presentationIndex={presentationIndex}
-              presentationTotal={presentationSlideIds.length}
-              onChangePanZoom={(p, z) => { setPan(p); setZoom(z); }}
-              onCommitViewport={() => void commitViewport()}
-              onSelectNodes={setSelectedNodeIds}
-              onSelectConnector={setSelectedConnectorId}
-              onMoveNodes={(updater) => setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updater(boardNodes)])}
-              onPushUndo={pushUndo}
-              onCommitNodes={async (updatedBoardNodes) => {
-                setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updatedBoardNodes]);
-                await Promise.all(updatedBoardNodes.map((n) => dbStore.saveNode(n)));
-                broadcastCurrentBoard(updatedBoardNodes);
-              }}
-              onAddConnector={async (fromNodeId, fromPort, toNodeId, toPort) => {
-                if (fromNodeId === toNodeId) return;
-                pushUndo();
-                const from = boardNodes.find((n) => n.id === fromNodeId);
-                const conn: BoardConnector = {
-                  id: uid(),
-                  boardId: activeBoardId,
-                  fromNodeId,
-                  toNodeId,
-                  fromPort,
-                  toPort,
-                  label: '',
-                  style: defaultConnectorStyle,
-                  colorHex: from?.colorHex ?? '#64748B',
-                  hasArrowHead: true,
-                };
-                setAllConnectors((prev) => [...prev, conn]);
-                await dbStore.saveConnector(conn);
-              }}
-              onAddStroke={async (points, isHighlighter) => {
-                pushUndo();
-                const stroke: FreehandStroke = {
-                  id: uid(),
-                  boardId: activeBoardId,
-                  points,
-                  colorHex: penColor,
-                  strokeWidth: isHighlighter ? 14 : 4,
-                  isHighlighter,
-                  createdAt: Date.now(),
-                };
-                setAllStrokes((prev) => [...prev, stroke]);
-                await dbStore.saveStroke(stroke);
-              }}
-              onOpenEditor={setEditingNodeId}
-              onOpenSubBoard={async (frameNode) => {
-                if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
-                  await openDocument(frameNode.subBoardId);
-                  return;
-                }
-                const now = Date.now();
-                const sub: Board = {
-                  id: uid(),
-                  ownerId: currentUser.id,
-                  title: frameNode.title || 'Sub-Board',
-                  parentBoardId: activeBoardId,
-                  parentNodeId: frameNode.id,
-                  viewportX: 0,
-                  viewportY: 0,
-                  viewportZoom: 1,
-                  createdAt: now,
-                  updatedAt: now,
-                };
-                const updatedFrame = { ...frameNode, subBoardId: sub.id, updatedAt: now };
-                await dbStore.saveBoard(sub);
-                await dbStore.saveNode(updatedFrame);
-                setAllBoards((prev) => [...prev, sub]);
-                setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
-                setActiveBoardId(sub.id);
-                setPan({ x: 0, y: 0 });
-                setZoom(1);
-                navigate({ view: 'document', documentId: sub.id });
-              }}
-              onOpenPdfFullscreen={setFullscreenPdfNodeId}
-              onSpotlightToggle={(id) => setSpotlightNodeId((cur) => (cur === id ? null : id))}
-              onOpenLinkPicker={setLinkPickerNodeId}
-              onDuplicateSelected={async () => {
-                const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
-                if (!sel.length) return;
-                pushUndo();
-                const now = Date.now();
-                const copies = sel.map((n) => ({ ...n, id: uid(), x: n.x + 32, y: n.y + 32, subBoardId: null, createdAt: now, updatedAt: now }));
-                setAllNodes((prev) => [...prev, ...copies]);
-                setSelectedNodeIds(new Set(copies.map((c) => c.id)));
-                await Promise.all(copies.map((c) => dbStore.saveNode(c)));
-              }}
-              onAlignSelected={async () => {
-                const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
-                if (sel.length < 2) return;
-                pushUndo();
-                const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
-                let cx = sel[0].x;
-                const aligned = sel.map((n) => {
-                  const u = { ...n, x: Math.round(cx / 20) * 20, y: avgY, updatedAt: Date.now() };
-                  cx += n.width + 32;
-                  return u;
-                });
-                const map = new Map(aligned.map((n) => [n.id, n]));
-                setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
-                await Promise.all(aligned.map((n) => dbStore.saveNode(n)));
-              }}
-              onDeleteSelected={() => void handleDeleteSelected()}
-              onTransformSelected={(k) => void handleTransformSelected(k)}
-              onAiSummarize={async () => {
-                if (!activeBoard || !aiActive) return;
-                const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
-                setAiBusy(true);
-                try {
-                  const summary = await collectAiCompletion(
-                    aiSettings,
-                    'Synthesize the selected diagram cards into a concise summary with bullet takeaways.',
-                    buildNodesContext(activeBoard, sel.length ? sel : boardNodes)
-                  );
-                  const anchor = sel[0];
-                  await addNode({
-                    type: 'NOTE',
-                    title: 'AI Summary',
-                    content: summary,
-                    colorHex: '#10B981',
-                    x: anchor ? anchor.x + anchor.width + 140 : undefined,
-                    y: anchor ? anchor.y : undefined,
-                  });
-                } catch (err) {
-                  showToast(`AI Error: ${(err as Error).message}`);
-                } finally {
-                  setAiBusy(false);
-                }
-              }}
-              onAiExpand={async (node) => {
-                setAiBusy(true);
-                try {
-                  const ideas = await requestExpandIdeas(aiSettings, node);
-                  if (!ideas.length) return;
-                  pushUndo();
-                  const startY = node.y - (ideas.length - 1) * 90;
-                  for (let i = 0; i < ideas.length; i++) {
-                    const child = await addNode({
-                      type: 'NOTE',
-                      title: ideas[i].title || `Idea ${i + 1}`,
-                      content: ideas[i].body || '',
-                      colorHex: CARD_PALETTE[(i + 1) % CARD_PALETTE.length].hex,
-                      x: node.x + node.width + 140,
-                      y: startY + i * 180,
-                      width: 250,
-                      height: 145,
-                    });
-                    const conn: BoardConnector = {
-                      id: uid(),
-                      boardId: activeBoardId,
-                      fromNodeId: node.id,
-                      toNodeId: child.id,
-                      fromPort: 'RIGHT',
-                      toPort: 'LEFT',
-                      label: '',
-                      style: defaultConnectorStyle,
-                      colorHex: child.colorHex,
-                      hasArrowHead: true,
-                    };
-                    setAllConnectors((prev) => [...prev, conn]);
-                    await dbStore.saveConnector(conn);
-                  }
-                } catch (err) {
-                  showToast(`AI Error: ${(err as Error).message}`);
-                } finally {
-                  setAiBusy(false);
-                }
-              }}
-              onAiCodeAction={async (node, refactor) => {
-                setAiBusy(true);
-                try {
-                  const task = refactor
-                    ? `Refactor this ${node.codeLanguage} snippet for clarity.`
-                    : `Explain what this ${node.codeLanguage} snippet does.`;
-                  const out = await collectAiCompletion(aiSettings, task, node.content);
-                  await addNode({
-                    type: refactor ? 'CODE' : 'NOTE',
-                    title: refactor ? `${node.title} (Refactored)` : `Explanation: ${node.title}`,
-                    content: out,
-                    codeLanguage: node.codeLanguage,
-                    colorHex: refactor ? '#635DFF' : '#2888FA',
-                    x: node.x + node.width + 120,
-                    y: node.y,
-                    width: 310,
-                    height: 190,
-                  });
-                } catch (err) {
-                  showToast(`AI Error: ${(err as Error).message}`);
-                } finally {
-                  setAiBusy(false);
-                }
-              }}
-              onCopyText={(t) => {
-                void navigator.clipboard?.writeText(t);
-                showToast('Copied to clipboard');
-              }}
-              onFitToScreen={fitToScreen}
-              onResetZoom={() => {
-                const vw = window.innerWidth / 2;
-                const vh = window.innerHeight / 2;
-                const wx = (vw - pan.x) / zoom;
-                const wy = (vh - pan.y) / zoom;
-                setZoom(1);
-                setPan({ x: vw - wx, y: vh - wy });
-                void commitViewport({ x: vw - wx, y: vh - wy }, 1);
-              }}
-              onStepPresentation={(delta) => {
-                const next = Math.min(presentationSlideIds.length - 1, Math.max(0, presentationIndex + delta));
-                setPresentationIndex(next);
-                const node = boardNodes.find((n) => n.id === presentationSlideIds[next]);
-                if (node) focusOnNode(node, 1.15);
-              }}
-              onExitPresentation={() => setPresentationActive(false)}
-              onDropFiles={(files, worldPos) => void handleFilesAdded(files, worldPos)}
-              onDropShape={(shape, worldPos) => {
-                const sk = (shape.shapeKind as ShapeKind) || 'RECTANGLE';
-                const w = sk === 'DIAMOND' ? 160 : 175;
-                const h = sk === 'DIAMOND' ? 115 : 85;
-                void addNode({
-                  type: 'SHAPE',
-                  title: shape.title || 'Process',
-                  shapeKind: sk,
-                  colorHex: '#2888FA',
-                  x: worldPos.x - w / 2,
-                  y: worldPos.y - h / 2,
-                  width: w,
-                  height: h,
-                });
-              }}
-              onQuickCreateConnected={async (fromId, fromPort, worldPos) => {
-                const w = 175;
-                const h = 85;
-                const created = await addNode({
-                  type: 'SHAPE',
-                  title: 'Next Step',
-                  shapeKind: 'ROUNDED_RECT',
-                  colorHex: '#2888FA',
-                  x: worldPos.x - w / 2,
-                  y: worldPos.y - h / 2,
-                  width: w,
-                  height: h,
-                });
-                const opposite: Record<PortSide, PortSide> = { TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' };
-                const conn: BoardConnector = {
-                  id: uid(),
-                  boardId: activeBoardId,
-                  fromNodeId: fromId,
-                  toNodeId: created.id,
-                  fromPort,
-                  toPort: opposite[fromPort],
-                  label: '',
-                  style: defaultConnectorStyle,
-                  colorHex: '#64748B',
-                  hasArrowHead: true,
-                };
-                setAllConnectors((prev) => [...prev, conn]);
-                await dbStore.saveConnector(conn);
-              }}
-              onBringToFront={async (ids) => {
-                if (ids.size === 0) return;
-                pushUndo();
-                const maxZ = boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0);
-                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, zIndex: maxZ + 1 } : n));
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
-              }}
-              onSendToBack={async (ids) => {
-                if (ids.size === 0) return;
-                pushUndo();
-                const minZ = boardNodes.reduce((m, n) => Math.min(m, n.zIndex), 1);
-                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, zIndex: minZ - 1 } : n));
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
-              }}
-              onToggleLock={async (ids) => {
-                if (ids.size === 0) return;
-                pushUndo();
-                const updated = boardNodes.map((n) => (ids.has(n.id) ? { ...n, locked: !n.locked } : n));
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => ids.has(n.id)).map((n) => dbStore.saveNode(n)));
-              }}
-              onChangeSelectedColor={async (hex) => {
-                if (selectedNodeIds.size === 0) return;
-                pushUndo();
-                const updated = boardNodes.map((n) => {
-                  if (!selectedNodeIds.has(n.id)) return n;
-                  const isSticky = n.type === 'NOTE' && !!n.stickyFillHex;
-                  return {
-                    ...n,
-                    colorHex: hex,
-                    ...(isSticky ? { stickyFillHex: hex } : {}),
-                    updatedAt: Date.now(),
-                  };
-                });
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-                broadcastCurrentBoard(updated);
-              }}
-              onAdjustSelectedFontSize={async (delta) => {
-                if (selectedNodeIds.size === 0) return;
-                pushUndo();
-                const updated = boardNodes.map((n) =>
-                  selectedNodeIds.has(n.id)
-                    ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
-                    : n,
-                );
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-              }}
-              onToggleSelectedBold={async () => {
-                if (selectedNodeIds.size === 0) return;
-                pushUndo();
-                const updated = boardNodes.map((n) =>
-                  selectedNodeIds.has(n.id)
-                    ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
-                    : n,
-                );
-                setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
-                await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
-              }}
-            />
-          )}
+              });
+              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+              broadcastCurrentBoard(updated);
+            }}
+            onAdjustSelectedFontSize={async (delta) => {
+              if (selectedNodeIds.size === 0) return;
+              pushUndo();
+              const updated = boardNodes.map((n) =>
+                selectedNodeIds.has(n.id)
+                  ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
+                  : n,
+              );
+              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+            }}
+            onToggleSelectedBold={async () => {
+              if (selectedNodeIds.size === 0) return;
+              pushUndo();
+              const updated = boardNodes.map((n) =>
+                selectedNodeIds.has(n.id)
+                  ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
+                  : n,
+              );
+              setAllNodes((p) => [...p.filter((n) => n.boardId !== activeBoardId), ...updated]);
+              await Promise.all(updated.filter((n) => selectedNodeIds.has(n.id)).map((n) => dbStore.saveNode(n)));
+            }}
+          />
 
-          {viewMode === 'KANBAN' && (
-            <KanbanView
-              nodes={boardNodes}
-              darkTheme={darkTheme}
-              onUpdateNode={async (u) => {
-                pushUndo();
-                setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
-                await dbStore.saveNode(u);
-              }}
-              onOpenEditor={setEditingNodeId}
-            />
-          )}
-
-          {viewMode === 'TABLE' && (
-            <TableView
-              nodes={boardNodes}
-              darkTheme={darkTheme}
-              onJumpToNode={(n) => {
-                setViewMode('CANVAS');
-                setSelectedNodeIds(new Set([n.id]));
-                setTimeout(() => focusOnNode(n, 1), 30);
-              }}
-            />
-          )}
-
-          {(toast || aiBusy) && (
+          {toast && (
             <div className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full border border-[#FA7811] bg-[#282C33] text-white px-4 py-1.5 text-xs font-medium shadow-xl">
-              {aiBusy ? 'Atlas AI thinking...' : toast}
+              {toast}
             </div>
           )}
         </div>
 
-        {/* Collapsible Side Panels */}
+        {/* Collapsible Backlinks Side Panel */}
         {showBacklinks && !presentationActive && (
           <BacklinksPanel
             links={nodeLinks}
@@ -2674,52 +2658,12 @@ export function App() {
             onClose={() => setShowBacklinks(false)}
           />
         )}
-
-        {showAiChat && aiActive && !presentationActive && (
-          <AiChatPanel
-            messages={aiChatMessages}
-            streamingText={aiStreamingBuffer}
-            selectedCount={selectedNodeIds.size}
-            totalCount={boardNodes.length}
-            busy={aiBusy}
-            darkTheme={darkTheme}
-            onSend={async (q) => {
-              if (!activeBoard) return;
-              const userMsg: AiChatMessage = { id: uid(), role: 'user', text: q, timestamp: Date.now() };
-              setAiChatMessages((prev) => [...prev, userMsg]);
-              setAiStreamingBuffer('');
-              setAiBusy(true);
-              const sel = boardNodes.filter((n) => selectedNodeIds.has(n.id));
-              const ctx = buildNodesContext(activeBoard, sel.length ? sel : boardNodes);
-              try {
-                let acc = '';
-                const reply = await streamAiCompletion(
-                  aiSettings,
-                  'You are Atlas AI inside AtlasBoard. Answer concisely grounded in the active diagram cards.',
-                  `Context:\n${ctx}\n\nQuestion: ${q}`,
-                  (d) => {
-                    acc += d;
-                    setAiStreamingBuffer(acc);
-                  }
-                );
-                setAiChatMessages((prev) => [...prev, { id: uid(), role: 'assistant', text: reply || '(No response)', timestamp: Date.now() }]);
-              } catch (err) {
-                setAiChatMessages((prev) => [...prev, { id: uid(), role: 'assistant', text: `Error: ${(err as Error).message}`, timestamp: Date.now() }]);
-              } finally {
-                setAiStreamingBuffer('');
-                setAiBusy(false);
-              }
-            }}
-            onAddNote={(title, body) => void addNode({ type: 'NOTE', title, content: body, colorHex: '#635DFF' })}
-            onClose={() => setShowAiChat(false)}
-          />
-        )}
       </div>
 
-      {/* Bottom Lucidchart Page Tab Bar */}
+      {/* Bottom Full-Width Bar: Page Tabs (left) + Undo/Redo + All Zoom Controls + Join ID + Help (right) */}
       {!presentationActive && (
         <footer className={`relative z-30 h-9 border-t px-3 flex items-center justify-between text-xs shrink-0 ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 overflow-x-auto">
             {documentPages.map((pg, idx) => {
               const active = pg.id === activeBoardId;
               return (
@@ -2760,42 +2704,9 @@ export function App() {
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
-
-            <div className="w-px h-4 bg-slate-400/30 mx-1" />
-
-            {/* Lucidchart Bottom View Switcher (opens only when clicked) */}
-            <div className="relative">
-              <button
-                onClick={() => setShowBottomViewMenu((v) => !v)}
-                className="px-2 py-0.5 rounded hover:bg-slate-500/15 flex items-center gap-1 text-[11px] font-medium"
-                title="Switch View (Canvas / Kanban / Table)"
-              >
-                <Columns3 className="w-3.5 h-3.5" />
-                <span>{viewMode === 'CANVAS' ? 'Views' : viewMode[0] + viewMode.slice(1).toLowerCase()}</span>
-              </button>
-              {showBottomViewMenu && (
-                <div className="absolute left-0 bottom-8 w-36 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1 z-50 text-xs">
-                  {(['CANVAS', 'KANBAN', 'TABLE'] as BoardViewMode[]).map((vm) => (
-                    <button
-                      key={vm}
-                      onClick={() => {
-                        setViewMode(vm);
-                        setShowBottomViewMenu(false);
-                      }}
-                      className={`w-full px-3 py-1.5 text-left flex items-center justify-between hover:bg-[#FAFBFC] ${
-                        viewMode === vm ? 'font-bold text-[#AB4200]' : ''
-                      }`}
-                    >
-                      <span>{vm[0] + vm.slice(1).toLowerCase()}</span>
-                      {viewMode === vm && <Check className="w-3.5 h-3.5" />}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
-          <div className="flex items-center gap-2 text-[11px]">
+          <div className="flex items-center gap-1.5 text-[11px] shrink-0">
             <button
               onClick={() => void handleUndo()}
               disabled={!canUndo}
@@ -2812,7 +2723,69 @@ export function App() {
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>
+
             <div className="w-px h-4 bg-slate-400/30 mx-0.5" />
+
+            {/* Zoom Controls Inside Bottom Bar */}
+            <button
+              onClick={() => {
+                const vw = window.innerWidth / 2;
+                const vh = window.innerHeight / 2;
+                const nz = Math.max(0.05, zoom * 0.85);
+                const wx = (vw - pan.x) / zoom;
+                const wy = (vh - pan.y) / zoom;
+                const np = { x: vw - wx * nz, y: vh - wy * nz };
+                setZoom(nz);
+                setPan(np);
+                void commitViewport(np, nz);
+              }}
+              className="p-1 rounded hover:bg-slate-500/15"
+              title="Zoom Out"
+            >
+              <Minus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => {
+                const vw = window.innerWidth / 2;
+                const vh = window.innerHeight / 2;
+                const wx = (vw - pan.x) / zoom;
+                const wy = (vh - pan.y) / zoom;
+                const np = { x: vw - wx, y: vh - wy };
+                setZoom(1);
+                setPan(np);
+                void commitViewport(np, 1);
+              }}
+              className="px-1.5 py-0.5 rounded hover:bg-slate-500/15 font-semibold"
+              title="Reset Zoom (100%)"
+            >
+              {Math.round(zoom * 100)}%
+            </button>
+            <button
+              onClick={() => {
+                const vw = window.innerWidth / 2;
+                const vh = window.innerHeight / 2;
+                const nz = Math.min(5, zoom * 1.18);
+                const wx = (vw - pan.x) / zoom;
+                const wy = (vh - pan.y) / zoom;
+                const np = { x: vw - wx * nz, y: vh - wy * nz };
+                setZoom(nz);
+                setPan(np);
+                void commitViewport(np, nz);
+              }}
+              className="p-1 rounded hover:bg-slate-500/15"
+              title="Zoom In"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={fitToScreen}
+              className="p-1 rounded hover:bg-slate-500/15"
+              title="Fit to Screen"
+            >
+              <Maximize className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="w-px h-4 bg-slate-400/30 mx-0.5 hidden sm:block" />
             <span className="opacity-65 hidden sm:inline">
               Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
             </span>
@@ -2899,16 +2872,33 @@ export function App() {
         </div>
       )}
 
-      {/* Cloud & Google Drive Settings Modal */}
-      {showCloudSetup && (
-        <CloudSetupModal
-          driveConnected={driveConnected}
-          onConnectDrive={handleConnectGoogleDrive}
-          onSyncDrive={syncAllFromGoogleDrive}
-          onClose={() => {
-            setDriveConnected(Boolean(getValidDriveAccessToken()));
-            setShowCloudSetup(false);
+      {/* Board Settings Modal (Real Board Settings Only — Zero Cloud / API Keys) */}
+      {showBoardSettings && (
+        <BoardSettingsModal
+          gridStyle={gridStyle}
+          snapToGrid={snapToGrid}
+          darkTheme={darkTheme}
+          showRemoteCursors={showRemoteCursors}
+          defaultConnectorStyle={defaultConnectorStyle}
+          onChangeGridStyle={(g) => {
+            setGridStyle(g);
+            void dbStore.setPref('gridStyle', g);
           }}
+          onToggleSnapToGrid={() => {
+            setSnapToGrid((v) => {
+              void dbStore.setPref('snapToGrid', !v);
+              return !v;
+            });
+          }}
+          onToggleDarkTheme={() => {
+            setDarkTheme((v) => {
+              void dbStore.setPref('darkTheme', !v);
+              return !v;
+            });
+          }}
+          onToggleShowRemoteCursors={() => setShowRemoteCursors((v) => !v)}
+          onChangeDefaultConnectorStyle={setDefaultConnectorStyle}
+          onClose={() => setShowBoardSettings(false)}
         />
       )}
 
@@ -2921,14 +2911,14 @@ export function App() {
               <button onClick={() => setShowHelpModal(false)}><X className="w-4 h-4" /></button>
             </div>
             <div className="grid grid-cols-2 gap-2 text-[#4B5563]">
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Left Click Drag</kbd> Move / Pan Board</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Right Click / Drag</kbd> Select / Marquee</div>
               <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Wheel / Pinch</kbd> Zoom 5%–500%</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Space + Drag</kbd> Pan Canvas</div>
               <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + Z / Y</kbd> Undo / Redo</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + F</kbd> Global Search</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + F</kbd> Search Board</div>
               <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Ctrl + V</kbd> Paste Image</div>
               <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Delete</kbd> Delete Selection</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Double Click</kbd> Edit Text / Sub-Board</div>
-              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Edge Port</kbd> Drag to Connect Cards</div>
+              <div><kbd className="px-1.5 py-0.5 bg-[#FAFBFC] border rounded font-mono">Edge Port</kbd> Drag to Connect</div>
             </div>
           </div>
         </div>
@@ -2945,20 +2935,6 @@ export function App() {
             await dbStore.saveNode(u);
           }}
           onClose={() => setEditingNodeId(null)}
-        />
-      )}
-
-      {selectedConnectorId && boardConnectors.find((c) => c.id === selectedConnectorId) && (
-        <ConnectorEditorModal
-          connector={boardConnectors.find((c) => c.id === selectedConnectorId)!}
-          darkTheme={darkTheme}
-          onSave={async (u) => {
-            pushUndo();
-            setAllConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
-            await dbStore.saveConnector(u);
-          }}
-          onDelete={() => void handleDeleteSelected()}
-          onClose={() => setSelectedConnectorId(null)}
         />
       )}
 
@@ -3069,18 +3045,6 @@ export function App() {
             showToast('Exported Markdown');
           }}
           onClose={() => setShowExport(false)}
-        />
-      )}
-
-      {showAiSettings && (
-        <AiSettingsModal
-          settings={aiSettings}
-          darkTheme={darkTheme}
-          onUpdateSettings={async (s) => {
-            setAiSettings(s);
-            await dbStore.setPref('aiSettings', s);
-          }}
-          onClose={() => setShowAiSettings(false)}
         />
       )}
     </div>
