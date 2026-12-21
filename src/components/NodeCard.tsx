@@ -33,6 +33,7 @@ interface NodeCardProps {
   backlinksCount: number;
   presentationActive: boolean;
   votingActive?: boolean;
+  passThrough?: boolean;
   onVoteNode?: (id: string) => void;
   onSelect: (id: string, additive: boolean) => void;
   onDragStartNode: (id: string, e: React.PointerEvent) => void;
@@ -58,6 +59,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   backlinksCount,
   presentationActive,
   votingActive,
+  passThrough = false,
   onVoteNode,
   onSelect,
   onDragStartNode,
@@ -193,13 +195,11 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         opacity: isDimmed ? 0.22 : 1,
         willChange: 'transform',
       }}
-      className="absolute top-0 left-0 select-none group"
+      className={`absolute top-0 left-0 select-none group ${passThrough ? 'pointer-events-none' : ''}`}
       onPointerDown={(e) => {
         if (inlineEditing) return;
         if (e.button === 2) {
-          // Right-click selects the card cleanly (do not stop marquee if user drags; handle in canvas or select immediately)
-          e.stopPropagation();
-          onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
+          // Allow right-click drag anywhere over cards/frames to bubble up and move the board
           return;
         }
         if (e.button !== 0) return;

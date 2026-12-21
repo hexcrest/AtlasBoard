@@ -113,6 +113,7 @@ interface InfiniteCanvasProps {
   pendingPlacement?: PendingPlacement | null;
   onPlacePendingAt?: (worldPos: { x: number; y: number }) => void;
   onCancelPendingPlacement?: () => void;
+  onCancelCommentMode?: () => void;
   onChangeSelectedColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
@@ -183,6 +184,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   pendingPlacement,
   onPlacePendingAt,
   onCancelPendingPlacement,
+  onCancelCommentMode,
   onChangeSelectedColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
@@ -225,11 +227,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (toolMode !== 'COMMENT') {
+      setDraftCommentPos(null);
+      setDraftCommentText('');
+    }
+  }, [toolMode]);
+
   const interactionRef = useRef<{
     type: 'PAN' | 'DRAG_NODE' | 'RESIZE_NODE' | 'ROTATE_NODE' | 'EXPAND' | 'FREEHAND_SELECT' | 'BOX_SELECT' | 'STROKE' | 'CONNECT' | null;
     startX: number;
     startY: number;
     startPan: { x: number; y: number };
+    fromRightClick?: boolean;
     targetNodeId?: string;
     nodeOrigins?: Map<string, { x: number; y: number; w: number; h: number }>;
     expandAxis?: 'X' | 'Y';
@@ -347,25 +357,25 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     setShowSelectionColors(false);
     setShowShapePicker(false);
     setShowBorderMenu(false);
+    setActiveCommentId(null);
     onSelectConnector(null);
 
     const world = screenToWorld(e.clientX, e.clientY);
 
-    if (pendingPlacement) {
-      if (e.button === 2) {
-        onCancelPendingPlacement?.();
-        return;
-      }
-      if (e.button === 0) {
-        onPlacePendingAt?.(world);
-        return;
-      }
+    // Right-click always moves/pans the board (tapping without dragging cancels placement or comment mode)
+    if (e.button === 2) {
+      interactionRef.current = {
+        type: 'PAN',
+        startX: e.clientX,
+        startY: e.clientY,
+        startPan: pan,
+        fromRightClick: true,
+      };
+      return;
     }
 
-    // Right-click always performs Select / Marquee Box Select
-    if (e.button === 2) {
-      interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
-      setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+    if (pendingPlacement && e.button === 0) {
+      onPlacePendingAt?.(world);
       return;
     }
 
@@ -415,14 +425,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
     if (toolMode === 'COMMENT') {
+      if (draftCommentPos && !draftCommentText.trim()) {
+        setDraftCommentPos(null);
+        setDraftCommentText('');
+        onCancelCommentMode?.();
+        return;
+      }
       setActiveCommentId(null);
       setDraftCommentPos(world);
       setDraftCommentText('');
       return;
     }
 
-    // Left Click on empty canvas moves/pans the board; clicking without dragging clears selection
-    interactionRef.current = { type: 'PAN', startX: e.clientX, startY: e.clientY, startPan: pan };
+    // Left Click on empty canvas performs Select / Marquee Box Select; clicking without dragging clears selection
+    interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
+    setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -636,7 +653,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     if (st.type === 'PAN') {
       if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 4) {
-        onSelectNodes(new Set());
+        if (st.fromRightClick) {
+          if (pendingPlacement) {
+            onCancelPendingPlacement?.();
+          } else if (draftCommentPos || toolMode === 'COMMENT') {
+            setDraftCommentPos(null);
+            setDraftCommentText('');
+            onCancelCommentMode?.();
+          }
+        } else {
+          onSelectNodes(new Set());
+        }
       } else {
         onCommitViewport();
       }
@@ -1021,6 +1048,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             backlinksCount={backlinksCount}
             presentationActive={presentationActive}
             votingActive={votingActive}
+            passThrough={
+              Boolean(pendingPlacement) ||
+              toolMode === 'COMMENT' ||
+              toolMode === 'PEN' ||
+              toolMode === 'HIGHLIGHTER' ||
+              toolMode === 'ERASER' ||
+              toolMode === 'PAN'
+            }
             onVoteNode={onVoteNode}
             onSelect={(id, additive) => {
               onCanvasInteract?.();
@@ -1196,6 +1231,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         </>
       )}
 
+      {/* Comment Mode Prompt Banner */}
+      {toolMode === 'COMMENT' && !presentationActive && !pendingPlacement && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#282C33] text-white px-4 py-1.5 text-xs font-semibold shadow-xl flex items-center gap-3"
+        >
+          <span>{draftCommentPos ? 'Type your comment or cancel' : 'Click anywhere on board to pin a comment'}</span>
+          <button
+            onClick={() => {
+              setDraftCommentPos(null);
+              setDraftCommentText('');
+              onCancelCommentMode?.();
+            }}
+            className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px]"
+          >
+            Cancel (Esc)
+          </button>
+        </div>
+      )}
+
       {/* Pinned Comments Layer */}
       {!presentationActive &&
         comments.map((cm) => {
@@ -1276,6 +1331,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       <input
                         value={replyText}
                         onChange={(e) => setReplyText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setActiveCommentId(null);
+                          }
+                        }}
                         placeholder="Reply..."
                         className="flex-1 rounded border border-[#CED4DB] px-2 py-1 text-[11px] outline-none focus:border-[#2888FA]"
                       />
@@ -1301,7 +1362,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         >
           <div className="flex items-center justify-between mb-1.5 font-bold text-[#282C33]">
             <span>New Comment</span>
-            <button onClick={() => setDraftCommentPos(null)}>
+            <button
+              type="button"
+              onClick={() => {
+                setDraftCommentPos(null);
+                setDraftCommentText('');
+                onCancelCommentMode?.();
+              }}
+              aria-label="Close Comment"
+            >
               <X className="w-3.5 h-3.5 text-[#6B7280]" />
             </button>
           </div>
@@ -1320,14 +1389,33 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               rows={2}
               value={draftCommentText}
               onChange={(e) => setDraftCommentText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDraftCommentPos(null);
+                  setDraftCommentText('');
+                  onCancelCommentMode?.();
+                } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                  e.preventDefault();
+                  if (!draftCommentText.trim() || !onAddCommentAt) return;
+                  onAddCommentAt(draftCommentPos, draftCommentText.trim());
+                  setDraftCommentPos(null);
+                  setDraftCommentText('');
+                }
+              }}
               placeholder="Write feedback or @mention..."
               className="w-full rounded border border-[#CED4DB] p-2 text-xs text-[#282C33] outline-none focus:border-[#2888FA] resize-none"
             />
             <div className="flex justify-end gap-1.5">
               <button
                 type="button"
-                onClick={() => setDraftCommentPos(null)}
-                className="px-2.5 py-1 rounded border border-[#CED4DB] text-[#282C33]"
+                onClick={() => {
+                  setDraftCommentPos(null);
+                  setDraftCommentText('');
+                  onCancelCommentMode?.();
+                }}
+                className="px-2.5 py-1 rounded border border-[#CED4DB] text-[#282C33] hover:bg-[#F2F3F5]"
               >
                 Cancel
               </button>

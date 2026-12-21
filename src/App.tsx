@@ -2068,7 +2068,7 @@ export function App() {
         e.preventDefault();
         closeAllToolPopovers();
         setPendingPlacement(null);
-        setToolMode('COMMENT');
+        setToolMode((cur) => (cur === 'COMMENT' ? 'SELECT' : 'COMMENT'));
       } else if (key === 'l') {
         e.preventDefault();
         closeAllToolPopovers();
@@ -3390,7 +3390,7 @@ export function App() {
                   onClick={() => {
                     closeAllToolPopovers();
                     setPendingPlacement(null);
-                    setToolMode('COMMENT');
+                    setToolMode((cur) => (cur === 'COMMENT' ? 'SELECT' : 'COMMENT'));
                   }}
                   aria-label="Pin Comment (C)"
                   className={`w-9 h-9 rounded-lg flex items-center justify-center ${
@@ -3471,6 +3471,7 @@ export function App() {
             onCanvasInteract={closeAllToolPopovers}
             pendingPlacement={pendingPlacement}
             onCancelPendingPlacement={() => setPendingPlacement(null)}
+            onCancelCommentMode={() => setToolMode('SELECT')}
             onPlacePendingAt={(worldPos) => {
               if (!pendingPlacement) return;
               const p = pendingPlacement;
@@ -3985,7 +3986,7 @@ export function App() {
               <div>
                 <h3 className="font-bold text-base">AtlasBoard Keyboard Shortcuts &amp; Controls</h3>
                 <p className="text-[11px] text-[#6B7280] mt-0.5">
-                  Hover over any tool in the workspace to see its shortcut · Left-click drag moves the board · Right-click selects
+                  Hover over any tool in the workspace to see its shortcut · Left-click selects &amp; draws marquee · Right-click drag moves the board
                 </p>
               </div>
               <button onClick={() => setShowHelpModal(false)} className="p-1.5 rounded-lg hover:bg-[#F2F3F5]">
