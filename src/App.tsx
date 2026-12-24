@@ -436,6 +436,15 @@ export function App() {
     return () => window.removeEventListener('hashchange', onHash);
   }, [currentUser]);
 
+  // Keep URL hash aligned when an authenticated user opens #/login or #/signup
+  useEffect(() => {
+    if (!currentUser || route.view !== 'home') return;
+    const h = window.location.hash || '';
+    if (h.startsWith('#/login') || h.startsWith('#/signup')) {
+      window.location.hash = `#/home?folder_id=${route.folderId}`;
+    }
+  }, [currentUser, route]);
+
   const activeBoard = useMemo(() => allBoards.find((b) => b.id === activeBoardId) ?? null, [allBoards, activeBoardId]);
   const boardNodes = activeNodes;
   const boardConnectors = activeConnectors;
@@ -902,6 +911,7 @@ export function App() {
       setSelectedConnectorId(null);
       setSpotlightNodeId(null);
       setEditingNodeId(null);
+      setShowBoardNotes(false);
       setPresentationActive(false);
       closeAllToolPopovers();
       setPan({ x: b.viewportX, y: b.viewportY });
@@ -1896,7 +1906,9 @@ export function App() {
           void toggleVoiceRecording();
         } else if (key === 'h') {
           e.preventDefault();
+          closeAllToolPopovers();
           void commitViewport();
+          void reloadWorkspaceData();
           navigate({ view: 'home', folderId: 'recent' });
         } else if (key === 'm') {
           e.preventDefault();
@@ -1942,7 +1954,7 @@ export function App() {
         } else if (key === '5') {
           e.preventDefault();
           handleToggleTimer();
-        } else if (key === 'w') {
+        } else if (key === 'w' || e.code === 'KeyW') {
           e.preventDefault();
           setShowBoardNotes((v) => !v);
         } else if (key === 'k') {
@@ -2120,7 +2132,7 @@ export function App() {
               broadcastCurrentBoard(undefined, nextConns);
             }
           }
-        } else if (e.key === '+') {
+        } else if (e.key === '+' || e.key === '=' || e.code === 'Equal') {
           e.preventDefault();
           handleZoomStep(1.18);
         } else if (e.key === '!' || e.code === 'Digit1') {
@@ -2738,7 +2750,7 @@ export function App() {
     .toUpperCase();
 
   return (
-    <div className={`w-full h-full flex flex-col overflow-hidden ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#FAFBFC] text-[#282C33]'}`}>
+    <div className={`w-full h-dvh flex flex-col overflow-hidden ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#FAFBFC] text-[#282C33]'}`}>
       <input
         ref={imageInputRef}
         type="file"
@@ -3236,7 +3248,7 @@ export function App() {
       )}
 
       {/* Main Editor Body */}
-      <div className="flex-1 min-h-0 flex relative">
+      <div className="flex-1 min-h-0 flex items-stretch relative">
         {/* Left Vertical Tool Rail + Selector Popovers (Auto-Hide on Selection) */}
         {!presentationActive && (
           <div className="flex h-full shrink-0 z-50">
@@ -3268,7 +3280,8 @@ export function App() {
                     aria-label="Select Tool Menu (V)"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
                       showSelectMenu ||
-                      ['SELECT', 'PAN', 'EXPAND', 'LASER', 'CURSOR_CHAT', 'FREEHAND_SELECT', 'PAINT_FORMAT'].includes(toolMode)
+                      (!pendingPlacement &&
+                        ['SELECT', 'PAN', 'EXPAND', 'LASER', 'CURSOR_CHAT', 'FREEHAND_SELECT', 'PAINT_FORMAT'].includes(toolMode))
                         ? 'bg-[#FFF7ED] text-[#CC4E00]'
                         : 'hover:bg-slate-500/15'
                     }`}
@@ -3316,7 +3329,9 @@ export function App() {
                     }}
                     aria-label="Sticky Notes Selector"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                      showStickyPopover ? 'bg-[#FEF3C7] text-[#B45309]' : 'hover:bg-slate-500/15'
+                      showStickyPopover || pendingPlacement?.partial.type === 'NOTE'
+                        ? 'bg-[#FEF3C7] text-[#B45309]'
+                        : 'hover:bg-slate-500/15'
                     }`}
                   >
                     <StickyNote className="w-4 h-4" />
@@ -3371,7 +3386,9 @@ export function App() {
                     }}
                     aria-label="Shapes Selector"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                      showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                      showShapeDrawer || pendingPlacement?.partial.type === 'SHAPE'
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
                     }`}
                   >
                     <LayoutGrid className="w-4 h-4" />
@@ -3491,7 +3508,9 @@ export function App() {
                     }}
                     aria-label="Connector Line Shape"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                      showConnectorPopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                      showConnectorPopover || toolMode === 'CONNECT' || pendingPlacement?.partial.type === 'DIVIDER'
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
                     }`}
                   >
                     <ConnectorLineShapeIcon style={defaultConnectorStyle} className="w-5 h-4" />
@@ -3535,7 +3554,9 @@ export function App() {
                     }}
                     aria-label="Frame Selector"
                     className={`w-9 h-9 rounded-lg flex items-center justify-center ${
-                      showFramePopover ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'
+                      showFramePopover || pendingPlacement?.partial.type === 'FRAME'
+                        ? 'bg-[#FFF7ED] text-[#CC4E00]'
+                        : 'hover:bg-slate-500/15'
                     }`}
                   >
                     <FolderPlus className="w-4 h-4" />
@@ -3693,7 +3714,7 @@ export function App() {
         )}
 
         {/* Center Canvas */}
-        <div className="flex-1 min-w-0 h-full relative">
+        <div className="flex-1 min-w-0 min-h-0 relative flex">
           <InfiniteCanvas
             nodes={boardNodes}
             connectors={boardConnectors}

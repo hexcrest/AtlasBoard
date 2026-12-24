@@ -156,13 +156,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 <button
                   key={u.id}
                   disabled={busy}
-                  onClick={() => {
-                    if (hasGoogleClientId()) {
-                      void handleRealGooglePopup('select_account');
-                    } else {
-                      void signInGuestWorkspace(u.email, u.name);
-                    }
-                  }}
+                  onClick={() => void signInGuestWorkspace(u.email, u.name)}
                   className="w-full p-2.5 rounded-lg border border-[#DFE3E8] hover:border-[#FA7811] bg-[#FAFBFC] flex items-center gap-3 text-left disabled:opacity-50"
                 >
                   {u.picture ? (

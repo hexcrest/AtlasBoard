@@ -326,7 +326,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setDraftCommentPos(null);
       setDraftCommentText('');
     }
-  }, [toolMode]);
+    if (toolMode === 'CURSOR_CHAT' && !hoverWorld) {
+      setHoverWorld({
+        x: (viewportSize.w / 2 - pan.x) / zoom,
+        y: (viewportSize.h / 2 - pan.y) / zoom,
+      });
+    }
+  }, [toolMode, hoverWorld, viewportSize.w, viewportSize.h, pan.x, pan.y, zoom]);
 
   const interactionRef = useRef<{
     type: 'PAN' | 'DRAG_NODE' | 'RESIZE_NODE' | 'ROTATE_NODE' | 'EXPAND' | 'FREEHAND_SELECT' | 'BOX_SELECT' | 'STROKE' | 'CONNECT' | null;
@@ -1095,7 +1101,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     ? 'crosshair'
                     : 'default',
       }}
-      className="relative w-full h-full overflow-hidden touch-none"
+      className="relative flex-1 w-full h-full overflow-hidden touch-none"
     >
       {/* SVG Vector Overlay for Connectors, Strokes, Guides, Box-Select, Pending Wire */}
       <svg className="absolute inset-0 w-full h-full pointer-events-none">

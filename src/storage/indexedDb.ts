@@ -284,42 +284,36 @@ export const dbStore = {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['nodes', 'connectors', 'strokes'], 'readwrite');
-      const deleteBoardRecords = (storeName: 'nodes' | 'connectors' | 'strokes') =>
-        new Promise<void>((res, rej) => {
-          const store = tx.objectStore(storeName);
-          if (store.indexNames.contains('by_board')) {
-            const req = store.index('by_board').getAllKeys(IDBKeyRange.only(boardId));
-            req.onsuccess = () => {
-              for (const k of req.result) store.delete(k);
-              res();
-            };
-            req.onerror = () => rej(req.error);
-          } else {
-            const req = store.getAll();
-            req.onsuccess = () => {
-              for (const row of req.result as Array<{ id: string; boardId: string }>) {
-                if (row.boardId === boardId) store.delete(row.id);
-              }
-              res();
-            };
-            req.onerror = () => rej(req.error);
-          }
-        });
+      const replaceStore = <T extends { id: string; boardId?: string }>(
+        storeName: 'nodes' | 'connectors' | 'strokes',
+        nextItems: T[]
+      ) => {
+        const store = tx.objectStore(storeName);
+        const writeNext = () => {
+          for (const item of nextItems) store.put(item);
+        };
+        if (store.indexNames.contains('by_board')) {
+          const req = store.index('by_board').getAllKeys(IDBKeyRange.only(boardId));
+          req.onsuccess = () => {
+            for (const k of req.result) store.delete(k);
+            writeNext();
+          };
+          req.onerror = () => reject(req.error);
+        } else {
+          const req = store.getAll();
+          req.onsuccess = () => {
+            for (const row of req.result as T[]) {
+              if (row.boardId === boardId) store.delete(row.id);
+            }
+            writeNext();
+          };
+          req.onerror = () => reject(req.error);
+        }
+      };
 
-      Promise.all([
-        deleteBoardRecords('nodes'),
-        deleteBoardRecords('connectors'),
-        deleteBoardRecords('strokes'),
-      ])
-        .then(() => {
-          const nStore = tx.objectStore('nodes');
-          const cStore = tx.objectStore('connectors');
-          const sStore = tx.objectStore('strokes');
-          for (const n of nodes) nStore.put(n);
-          for (const c of connectors) cStore.put(c);
-          for (const s of strokes) sStore.put(s);
-        })
-        .catch(reject);
+      replaceStore('nodes', nodes);
+      replaceStore('connectors', connectors);
+      replaceStore('strokes', strokes);
 
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);

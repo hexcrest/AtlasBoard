@@ -565,7 +565,7 @@ export const LucidFrameMenu: React.FC<{
 }> = ({ onArmContainer, onClose }) => (
   <div
     onPointerDown={(e) => e.stopPropagation()}
-    className="absolute left-12 top-0 z-[70] w-56 max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
+    className="absolute left-12 bottom-0 z-[70] w-56 max-h-[calc(100dvh-110px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
   >
     {LUCID_CONTAINER_ITEMS.map((item) => (
       <button
@@ -912,7 +912,7 @@ export const LucidPenDrawer: React.FC<{
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute left-12 top-0 z-[70] w-[212px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3 space-y-2.5"
+      className="absolute left-12 bottom-0 z-[70] w-[212px] max-h-[calc(100dvh-110px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3 space-y-2.5"
     >
       {/* Stroke Thickness Dots */}
       <div className="flex items-center justify-between px-1">
