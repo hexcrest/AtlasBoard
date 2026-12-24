@@ -65,6 +65,29 @@ const GIS_SCRIPT_URL = 'https://accounts.google.com/gsi/client';
 const DRIVE_SCOPES = 'openid email profile https://www.googleapis.com/auth/drive.file';
 
 let gisLoadPromise: Promise<void> | null = null;
+const folderLookupInFlight = new Map<string, Promise<string>>();
+const boardSaveQueue = new Map<string, Promise<unknown>>();
+
+function driveFolderCacheKey(): string {
+  try {
+    const raw = sessionStorage.getItem(DRIVE_SESSION_KEY) || localStorage.getItem(DRIVE_SESSION_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as StoredDriveToken;
+      if (parsed.email) return `${DRIVE_FOLDER_ID_KEY}_${parsed.email.toLowerCase()}`;
+    }
+  } catch {
+    // ignore
+  }
+  return DRIVE_FOLDER_ID_KEY;
+}
+
+function emitDriveAuthChange(connected: boolean): void {
+  try {
+    window.dispatchEvent(new CustomEvent('atlasboard-drive-auth', { detail: { connected } }));
+  } catch {
+    // ignore
+  }
+}
 
 export function getConfiguredGoogleClientId(): string {
   const fromEnv = (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined) || '';
@@ -123,17 +146,21 @@ function storeDriveToken(accessToken: string, expiresInSec: number, email?: stri
   } catch {
     // ignore
   }
+  emitDriveAuthChange(true);
 }
 
 export function clearDriveToken(): void {
   const tok = getValidDriveAccessToken();
+  const scopedKey = driveFolderCacheKey();
   try {
     sessionStorage.removeItem(DRIVE_SESSION_KEY);
     localStorage.removeItem(DRIVE_SESSION_KEY);
     localStorage.removeItem(DRIVE_FOLDER_ID_KEY);
+    localStorage.removeItem(scopedKey);
   } catch {
     // ignore
   }
+  emitDriveAuthChange(false);
   if (tok && window.google?.accounts?.oauth2) {
     try {
       window.google.accounts.oauth2.revoke(tok, () => {});
@@ -149,10 +176,15 @@ export async function loadGoogleIdentityScript(): Promise<void> {
 
   gisLoadPromise = new Promise<void>((resolve, reject) => {
     let done = false;
+    let pollId: number | null = null;
     const finish = (ok: boolean, err?: Error) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (pollId !== null) {
+        clearInterval(pollId);
+        pollId = null;
+      }
       if (ok) resolve();
       else {
         gisLoadPromise = null;
@@ -170,17 +202,24 @@ export async function loadGoogleIdentityScript(): Promise<void> {
 
     const existing = document.querySelector(`script[src="${GIS_SCRIPT_URL}"]`) as HTMLScriptElement | null;
     if (existing) {
+      if (existing.dataset.gisError === '1') {
+        finish(false, new Error('Failed to load Google Sign-In script.'));
+        return;
+      }
       existing.addEventListener('load', () => finish(true), { once: true });
-      existing.addEventListener('error', () => finish(false, new Error('Failed to load Google Sign-In script.')), {
-        once: true,
-      });
-      const poll = window.setInterval(() => {
+      existing.addEventListener(
+        'error',
+        () => {
+          existing.dataset.gisError = '1';
+          finish(false, new Error('Failed to load Google Sign-In script.'));
+        },
+        { once: true },
+      );
+      pollId = window.setInterval(() => {
         if (window.google?.accounts?.oauth2) {
-          clearInterval(poll);
           finish(true);
         }
       }, 150);
-      window.setTimeout(() => clearInterval(poll), 8000);
       return;
     }
 
@@ -189,8 +228,10 @@ export async function loadGoogleIdentityScript(): Promise<void> {
     script.async = true;
     script.defer = true;
     script.onload = () => finish(true);
-    script.onerror = () =>
+    script.onerror = () => {
+      script.dataset.gisError = '1';
       finish(false, new Error('Could not load Google Identity Services (check network/ad-blocker).'));
+    };
     document.head.appendChild(script);
   });
   return gisLoadPromise;
@@ -271,64 +312,96 @@ async function driveFetch(path: string, accessToken: string, init: RequestInit =
 }
 
 export async function ensureAtlasBoardFolder(accessToken: string): Promise<string> {
-  try {
-    const cached = localStorage.getItem(DRIVE_FOLDER_ID_KEY);
-    if (cached) {
-      const checkRes = await driveFetch(
-        `/drive/v3/files/${encodeURIComponent(cached)}?fields=id,trashed`,
-        accessToken,
-      );
-      if (checkRes.ok) {
-        const meta = (await checkRes.json()) as { id: string; trashed?: boolean };
-        if (meta.id && !meta.trashed) return meta.id;
+  const cacheKey = driveFolderCacheKey();
+  const inFlight = folderLookupInFlight.get(cacheKey);
+  if (inFlight) return inFlight;
+
+  const job = (async () => {
+    try {
+      const cached = localStorage.getItem(cacheKey);
+      if (cached) {
+        const checkRes = await driveFetch(
+          `/drive/v3/files/${encodeURIComponent(cached)}?fields=id,trashed`,
+          accessToken,
+        );
+        if (checkRes.ok) {
+          const meta = (await checkRes.json()) as { id: string; trashed?: boolean };
+          if (meta.id && !meta.trashed) return meta.id;
+        }
       }
+    } catch {
+      // fallback to search
     }
-  } catch {
-    // fallback to search
-  }
 
-  const query = encodeURIComponent(
-    "name='AtlasBoard' and mimeType='application/vnd.google-apps.folder' and trashed=false",
-  );
-  const listRes = await driveFetch(`/drive/v3/files?q=${query}&fields=files(id,name)&spaces=drive`, accessToken);
-  if (!listRes.ok) {
-    throw new Error(`Google Drive folder lookup failed (${listRes.status}).`);
-  }
-  const listJson = (await listRes.json()) as { files?: { id: string; name: string }[] };
-  if (listJson.files && listJson.files.length > 0) {
-    const folderId = listJson.files[0].id;
-    localStorage.setItem(DRIVE_FOLDER_ID_KEY, folderId);
-    return folderId;
-  }
+    const query = encodeURIComponent(
+      "name='AtlasBoard' and mimeType='application/vnd.google-apps.folder' and 'root' in parents and trashed=false",
+    );
+    const listRes = await driveFetch(`/drive/v3/files?q=${query}&fields=files(id,name)&spaces=drive`, accessToken);
+    if (!listRes.ok) {
+      throw new Error(`Google Drive folder lookup failed (${listRes.status}).`);
+    }
+    const listJson = (await listRes.json()) as { files?: { id: string; name: string }[] };
+    if (listJson.files && listJson.files.length > 0) {
+      const folderId = listJson.files[0].id;
+      try {
+        localStorage.setItem(cacheKey, folderId);
+      } catch {
+        // ignore
+      }
+      return folderId;
+    }
 
-  const createRes = await driveFetch('/drive/v3/files?fields=id', accessToken, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      name: 'AtlasBoard',
-      mimeType: 'application/vnd.google-apps.folder',
-    }),
+    const createRes = await driveFetch('/drive/v3/files?fields=id', accessToken, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name: 'AtlasBoard',
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: ['root'],
+      }),
+    });
+    if (!createRes.ok) {
+      throw new Error(`Could not create AtlasBoard folder in Google Drive (${createRes.status}).`);
+    }
+    const created = (await createRes.json()) as { id: string };
+    try {
+      localStorage.setItem(cacheKey, created.id);
+    } catch {
+      // ignore
+    }
+    return created.id;
+  })().finally(() => {
+    folderLookupInFlight.delete(cacheKey);
   });
-  if (!createRes.ok) {
-    throw new Error(`Could not create AtlasBoard folder in Google Drive (${createRes.status}).`);
-  }
-  const created = (await createRes.json()) as { id: string };
-  localStorage.setItem(DRIVE_FOLDER_ID_KEY, created.id);
-  return created.id;
+
+  folderLookupInFlight.set(cacheKey, job);
+  return job;
 }
 
 export async function listDriveBoards(accessToken: string): Promise<DriveBoardFileSummary[]> {
-  const folderId = await ensureAtlasBoardFolder(accessToken);
-  const query = encodeURIComponent(`'${folderId}' in parents and trashed=false`);
-  const res = await driveFetch(
-    `/drive/v3/files?q=${query}&orderBy=modifiedTime desc&fields=files(id,name,mimeType,modifiedTime,size,parents,webViewLink)&pageSize=100`,
-    accessToken,
-  );
-  if (!res.ok) {
-    throw new Error(`Failed to list Google Drive boards (${res.status}).`);
-  }
-  const json = (await res.json()) as { files?: DriveBoardFileSummary[] };
-  return (json.files || []).filter((f) => f.name.endsWith('.atlas.json'));
+  await ensureAtlasBoardFolder(accessToken);
+  const query = encodeURIComponent("trashed=false and appProperties has { key='atlasBoardId' }");
+  const allFiles: DriveBoardFileSummary[] = [];
+  let pageToken: string | undefined;
+  do {
+    const params = new URLSearchParams({
+      q: query,
+      orderBy: 'modifiedTime desc',
+      fields: 'nextPageToken,files(id,name,mimeType,modifiedTime,size,parents,webViewLink)',
+      pageSize: '100',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const res = await driveFetch(`/drive/v3/files?${params.toString()}`, accessToken);
+    if (!res.ok) {
+      throw new Error(`Failed to list Google Drive boards (${res.status}).`);
+    }
+    const json = (await res.json()) as { files?: DriveBoardFileSummary[]; nextPageToken?: string };
+    for (const f of json.files || []) {
+      if (f.name.endsWith('.atlas.json')) allFiles.push(f);
+    }
+    pageToken = json.nextPageToken;
+  } while (pageToken);
+  return allFiles;
 }
 
 export async function listDriveFolderContents(
@@ -412,11 +485,16 @@ export async function loadBoardFromDrive(accessToken: string, fileId: string): P
     throw new Error(`Failed to read board from Google Drive (${res.status}).`);
   }
   const payload = (await res.json()) as DriveBoardPayload;
+  if (!payload || typeof payload !== 'object' || !payload.board?.id || !Array.isArray(payload.nodes)) {
+    throw new Error('Selected Google Drive file is not a valid AtlasBoard document.');
+  }
   payload.board = { ...payload.board, driveFileId: fileId };
+  payload.connectors = Array.isArray(payload.connectors) ? payload.connectors : [];
+  payload.strokes = Array.isArray(payload.strokes) ? payload.strokes : [];
   return payload;
 }
 
-export async function saveBoardToDrive(
+async function performSaveBoardToDrive(
   accessToken: string,
   payload: Omit<DriveBoardPayload, 'format' | 'syncedAt'>,
 ): Promise<{ fileId: string; syncedAt: number }> {
@@ -454,8 +532,26 @@ export async function saveBoardToDrive(
     `${JSON.stringify(bodyObj)}\r\n` +
     `--${boundary}--`;
 
+  let parentQuery = '';
+  if (existingFileId && payload.board.driveFolderId) {
+    try {
+      const metaRes = await driveFetch(`/drive/v3/files/${encodeURIComponent(existingFileId)}?fields=parents`, accessToken);
+      if (metaRes.ok) {
+        const meta = (await metaRes.json()) as { parents?: string[] };
+        const curParents = meta.parents || [];
+        if (!curParents.includes(targetFolderId)) {
+          const qp = new URLSearchParams({ addParents: targetFolderId });
+          if (curParents.length) qp.set('removeParents', curParents.join(','));
+          parentQuery = `&${qp.toString()}`;
+        }
+      }
+    } catch {
+      // ignore optional parent move lookup error
+    }
+  }
+
   const url = existingFileId
-    ? `/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id`
+    ? `/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=multipart&fields=id${parentQuery}`
     : `/upload/drive/v3/files?uploadType=multipart&fields=id`;
 
   const res = await driveFetch(url, accessToken, {
@@ -465,13 +561,12 @@ export async function saveBoardToDrive(
   });
 
   if (!res.ok) {
-    // If file was deleted in Drive manually, retry as create
     if (existingFileId && res.status === 404) {
       const retryPayload = {
         ...payload,
         board: { ...payload.board, driveFileId: undefined },
       };
-      return saveBoardToDrive(accessToken, retryPayload);
+      return performSaveBoardToDrive(accessToken, retryPayload);
     }
     throw new Error(`Google Drive save failed (${res.status}).`);
   }
@@ -480,8 +575,27 @@ export async function saveBoardToDrive(
   return { fileId: result.id, syncedAt };
 }
 
+export async function saveBoardToDrive(
+  accessToken: string,
+  payload: Omit<DriveBoardPayload, 'format' | 'syncedAt'>,
+): Promise<{ fileId: string; syncedAt: number }> {
+  const prev = boardSaveQueue.get(payload.board.id) || Promise.resolve();
+  const next = prev.catch(() => {}).then(() => performSaveBoardToDrive(accessToken, payload));
+  boardSaveQueue.set(payload.board.id, next);
+  try {
+    return await next;
+  } finally {
+    if (boardSaveQueue.get(payload.board.id) === next) {
+      boardSaveQueue.delete(payload.board.id);
+    }
+  }
+}
+
 export async function deleteDriveBoardFile(accessToken: string, fileId: string): Promise<void> {
-  await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}`, accessToken, {
+  const res = await driveFetch(`/drive/v3/files/${encodeURIComponent(fileId)}`, accessToken, {
     method: 'DELETE',
   });
+  if (!res.ok && res.status !== 404) {
+    throw new Error(`Could not delete Drive item (${res.status}).`);
+  }
 }

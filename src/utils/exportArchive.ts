@@ -7,6 +7,7 @@ import {
   CanvasNode,
   FreehandStroke,
   NodeLink,
+  generateJoinCode,
   uid,
 } from '../types';
 
@@ -24,12 +25,16 @@ export interface AtlasArchiveManifest {
 
 function collectChildBoards(rootId: string, all: Board[]): Board[] {
   const out: Board[] = [];
+  const visited = new Set<string>([rootId]);
   const queue = [rootId];
   while (queue.length > 0) {
     const pid = queue.shift()!;
-    for (const b of all.filter((x) => x.parentBoardId === pid)) {
-      out.push(b);
-      queue.push(b.id);
+    for (const b of all) {
+      if (b.parentBoardId === pid && !visited.has(b.id)) {
+        visited.add(b.id);
+        out.push(b);
+        queue.push(b.id);
+      }
     }
   }
   return out;
@@ -81,11 +86,14 @@ export async function exportBoardAsAtlasZip(board: Board): Promise<Blob> {
   return zip.generateAsync({ type: 'blob' });
 }
 
-export async function importBoardFromAtlasZip(file: File): Promise<Board | null> {
+export async function importBoardFromAtlasZip(file: File, ownerId?: string): Promise<Board | null> {
   const zip = await JSZip.loadAsync(file);
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) return null;
   const manifest = JSON.parse(await manifestFile.async('string')) as AtlasArchiveManifest;
+  if (!manifest || !manifest.rootBoard?.id || !Array.isArray(manifest.nodes)) {
+    throw new Error('Invalid .atlas archive manifest.');
+  }
 
   const boardIdMap = new Map<string, string>();
   const allImportedBoards = [manifest.rootBoard, ...(manifest.childBoards ?? [])];
@@ -117,9 +125,13 @@ export async function importBoardFromAtlasZip(file: File): Promise<Board | null>
     await dbStore.saveBoard({
       ...oldB,
       id: boardIdMap.get(oldB.id)!,
+      ownerId: ownerId || oldB.ownerId,
       title: i === 0 ? `${oldB.title} (Imported)` : oldB.title,
       parentBoardId: oldB.parentBoardId ? boardIdMap.get(oldB.parentBoardId) ?? null : null,
       parentNodeId: oldB.parentNodeId ? nodeIdMap.get(oldB.parentNodeId) ?? null : null,
+      driveFileId: undefined,
+      driveFolderId: undefined,
+      joinCode: generateJoinCode(),
       createdAt: now,
       updatedAt: now,
     });
@@ -137,7 +149,7 @@ export async function importBoardFromAtlasZip(file: File): Promise<Board | null>
     });
   }
 
-  for (const oldC of manifest.connectors) {
+  for (const oldC of manifest.connectors ?? []) {
     const f = nodeIdMap.get(oldC.fromNodeId);
     const t = nodeIdMap.get(oldC.toNodeId);
     if (!f || !t) continue;
@@ -199,10 +211,13 @@ export function exportBoardAsMarkdown(
     if (n.tags.length > 0) lines.push(`Tags: ${n.tags.map((t) => `\`#${t}\``).join(', ')}`);
     lines.push('');
     if (n.type === 'CODE') {
-      lines.push(`\`\`\`${n.codeLanguage}`);
+      const matches = n.content.match(/`+/g) || [];
+      const maxLen = matches.reduce((m, s) => Math.max(m, s.length), 2);
+      const fence = '`'.repeat(Math.max(3, maxLen + 1));
+      lines.push(`${fence}${n.codeLanguage}`);
       lines.push(n.content);
-      lines.push('```');
-    } else if (n.content.trim()) {
+      lines.push(fence);
+    } else if (n.content.trim() && !(n.type === 'IMAGE' && n.content.startsWith('data:image/'))) {
       lines.push(n.content);
     }
     if (n.checklist.length > 0) {
@@ -232,28 +247,37 @@ export async function exportBoardAsPng(
   strokes: FreehandStroke[],
   darkTheme: boolean
 ): Promise<Blob> {
-  const minX = (nodes.length ? Math.min(...nodes.map((n) => n.x)) : 0) - 80;
-  const minY = (nodes.length ? Math.min(...nodes.map((n) => n.y)) : 0) - 80;
-  const maxX = (nodes.length ? Math.max(...nodes.map((n) => n.x + n.width)) : 900) + 80;
-  const maxY = (nodes.length ? Math.max(...nodes.map((n) => n.y + n.height)) : 650) + 80;
-  const w = Math.min(3600, Math.max(900, Math.ceil(maxX - minX)));
-  const h = Math.min(2400, Math.max(650, Math.ceil(maxY - minY)));
+  const strokeXs = strokes.flatMap((s) => s.points.map((p) => p.x));
+  const strokeYs = strokes.flatMap((s) => s.points.map((p) => p.y));
+  const allXs = [...nodes.map((n) => n.x), ...nodes.map((n) => n.x + n.width), ...strokeXs];
+  const allYs = [...nodes.map((n) => n.y), ...nodes.map((n) => n.y + n.height), ...strokeYs];
+  const minX = (allXs.length ? Math.min(...allXs) : 0) - 80;
+  const minY = (allYs.length ? Math.min(...allYs) : 0) - 80;
+  const maxX = (allXs.length ? Math.max(...allXs) : 900) + 80;
+  const maxY = (allYs.length ? Math.max(...allYs) : 650) + 80;
+  const worldW = Math.max(900, Math.ceil(maxX - minX));
+  const worldH = Math.max(650, Math.ceil(maxY - minY));
+  const scale = Math.min(1, 3600 / worldW, 2400 / worldH);
+  const w = Math.max(1, Math.ceil(worldW * scale));
+  const h = Math.max(1, Math.ceil(worldH * scale));
 
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d')!;
-  ctx.fillStyle = darkTheme ? '#1E1F22' : '#F4F6FA';
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Canvas 2D context unavailable for PNG export.');
+  ctx.fillStyle = darkTheme ? '#1E1F22' : '#FFFFFF';
   ctx.fillRect(0, 0, w, h);
+  ctx.scale(scale, scale);
   ctx.translate(-minX, -minY);
 
   const byId = new Map(nodes.map((n) => [n.id, n]));
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2.2;
   for (const c of connectors) {
     const a = byId.get(c.fromNodeId);
     const b = byId.get(c.toNodeId);
     if (!a || !b) continue;
-    ctx.strokeStyle = c.colorHex;
+    ctx.strokeStyle = c.colorHex || '#334155';
     ctx.beginPath();
     ctx.moveTo(a.x + a.width / 2, a.y + a.height / 2);
     ctx.lineTo(b.x + b.width / 2, b.y + b.height / 2);
@@ -274,21 +298,49 @@ export async function exportBoardAsPng(
   }
 
   for (const n of nodes) {
-    ctx.fillStyle = darkTheme ? '#2B2D31' : '#FFFFFF';
-    roundRect(ctx, n.x, n.y, n.width, n.height, 12);
+    if (n.type === 'DIVIDER') {
+      ctx.fillStyle = n.borderColorHex || '#334155';
+      if (n.dividerOrientation === 'VERTICAL') ctx.fillRect(n.x + n.width / 2 - 1, n.y, 2, n.height);
+      else ctx.fillRect(n.x, n.y + n.height / 2 - 1, n.width, 2);
+      continue;
+    }
+    if (n.type === 'TEXT') {
+      ctx.fillStyle = n.textColorHex || (darkTheme ? '#F1F5F9' : '#282C33');
+      ctx.font = `${n.fontWeight === 'bold' ? 'bold ' : ''}${n.fontSize ?? 14}px sans-serif`;
+      ctx.fillText(n.title || '', n.x + 8, n.y + 24);
+      continue;
+    }
+    const isSticky = n.type === 'NOTE' && !!n.stickyFillHex;
+    ctx.fillStyle = isSticky ? n.stickyFillHex! : n.type === 'SHAPE' ? (n.fillHex || '#FFFFFF') : (darkTheme ? '#2B2D31' : '#FFFFFF');
+    ctx.strokeStyle = n.type === 'SHAPE' ? (n.borderColorHex || '#334155') : '#CBD5E1';
+    ctx.lineWidth = 1.75;
+    roundRect(ctx, n.x, n.y, n.width, n.height, n.type === 'SHAPE' && n.shapeKind === 'CIRCLE' ? Math.min(n.width, n.height) / 2 : 10);
     ctx.fill();
-    ctx.fillStyle = n.colorHex;
-    roundRect(ctx, n.x, n.y, n.width, 32, 12);
-    ctx.fill();
-    ctx.fillStyle = '#0F172A';
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText(n.title.slice(0, 34), n.x + 10, n.y + 21);
-    ctx.fillStyle = darkTheme ? '#F1F5F9' : '#0F172A';
-    ctx.font = '12px sans-serif';
-    ctx.fillText(n.content.replace(/\n/g, ' ').slice(0, 44), n.x + 10, n.y + 56);
+    ctx.stroke();
+    if (n.type !== 'SHAPE' && !isSticky && n.type !== 'FRAME') {
+      ctx.fillStyle = n.colorHex;
+      roundRect(ctx, n.x, n.y, n.width, 28, 10);
+      ctx.fill();
+    }
+    ctx.fillStyle = darkTheme && !isSticky && n.type !== 'SHAPE' ? '#F1F5F9' : '#0F172A';
+    ctx.font = 'bold 13px sans-serif';
+    const displayTitle = n.title && n.title !== 'Double-click to edit sticky note' ? n.title : '';
+    ctx.fillText(displayTitle.slice(0, 34), n.x + 12, n.y + (n.type === 'SHAPE' ? n.height / 2 + 4 : 20));
+    const displayBody = n.content && !n.content.startsWith('data:image/') && n.content !== 'Double-click to edit sticky note'
+      ? n.content.replace(/\n/g, ' ')
+      : '';
+    if (displayBody && n.type !== 'SHAPE') {
+      ctx.font = '12px sans-serif';
+      ctx.fillText(displayBody.slice(0, 44), n.x + 12, n.y + 50);
+    }
   }
 
-  return new Promise((resolve) => canvas.toBlob((blob) => resolve(blob!), 'image/png'));
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => {
+      if (blob) resolve(blob);
+      else reject(new Error('PNG export failed: browser returned empty blob.'));
+    }, 'image/png'),
+  );
 }
 
 export function exportBoardAsPdf(board: Board, nodes: CanvasNode[]): Blob {
@@ -312,9 +364,19 @@ export function exportBoardAsPdf(board: Board, nodes: CanvasNode[]): Blob {
     doc.text(`[${n.type}] ${n.title}`, 40, y);
     y += 16;
     doc.setTextColor(203, 213, 225);
-    const wrapped = doc.splitTextToSize(n.content || '-', 740);
-    doc.text(wrapped.slice(0, 4), 52, y);
-    y += Math.min(4, wrapped.length) * 14 + 10;
+    const cleanBody = n.content && !n.content.startsWith('data:image/') ? n.content : '-';
+    const wrapped = doc.splitTextToSize(cleanBody, 740) as string[];
+    for (const line of wrapped) {
+      if (y > 560) {
+        doc.addPage();
+        doc.setFillColor(30, 31, 34);
+        doc.rect(0, 0, 842, 595, 'F');
+        y = 50;
+      }
+      doc.text(line, 52, y);
+      y += 14;
+    }
+    y += 10;
   }
   return doc.output('blob');
 }

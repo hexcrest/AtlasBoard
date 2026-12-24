@@ -170,7 +170,7 @@ export const STARTER_TEMPLATES: StarterTemplate[] = [
           { id: uid(), text: 'Cross-board Backlinks', checked: false },
         ],
       });
-      const laterCard = makeNode(boardId, 'FRAME', 'Later (v1.2 Sub-Boards)', 'Double-click this frame to explore nested child tasks!', 710, 120, 265, 190, '#8B5CF6', ['future'], 'TODO', now, { shapeKind: 'FRAME' });
+      const laterCard = makeNode(boardId, 'FRAME', 'Later (v1.2 Sub-Boards)', 'Double-click this frame to explore nested child tasks!', 710, 120, 265, 190, '#8B5CF6', ['future'], 'TODO', now, { shapeKind: 'FRAME', containerKind: 'FRAME', zIndex: 0 });
       return {
         nodes: [nowCard, nextCard, laterCard],
         connectors: [
@@ -267,7 +267,7 @@ export function createWelcomeBoard(boardId: string, now: number): SnapshotPayloa
     ['subboard'],
     'TODO',
     now,
-    { shapeKind: 'FRAME' }
+    { shapeKind: 'FRAME', containerKind: 'FRAME', zIndex: 0 }
   );
   return {
     nodes: [hero, code, subFrame],

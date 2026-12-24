@@ -196,6 +196,7 @@ export interface SnapshotPayload {
   nodes: CanvasNode[];
   connectors: BoardConnector[];
   strokes: FreehandStroke[];
+  links?: NodeLink[];
 }
 
 export interface BoardSnapshot {

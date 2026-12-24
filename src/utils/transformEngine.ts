@@ -120,16 +120,38 @@ export function buildOrthogonalPath(
 }
 
 export function portWorldPosition(node: CanvasNode, port: PortSide): { x: number; y: number } {
+  let lx = node.x + node.width / 2;
+  let ly = node.y + node.height / 2;
   switch (port) {
     case 'TOP':
-      return { x: node.x + node.width / 2, y: node.y };
+      lx = node.x + node.width / 2;
+      ly = node.y;
+      break;
     case 'RIGHT':
-      return { x: node.x + node.width, y: node.y + node.height / 2 };
+      lx = node.type === 'SHAPE' && node.shapeKind === 'TRIANGLE' ? node.x + node.width * 0.75 : node.x + node.width;
+      ly = node.y + node.height / 2;
+      break;
     case 'BOTTOM':
-      return { x: node.x + node.width / 2, y: node.y + node.height };
+      lx = node.x + node.width / 2;
+      ly = node.type === 'SHAPE' && node.shapeKind === 'CALLOUT' ? node.y + node.height * 0.72 : node.y + node.height;
+      break;
     case 'LEFT':
-      return { x: node.x, y: node.y + node.height / 2 };
+      lx = node.type === 'SHAPE' && node.shapeKind === 'TRIANGLE' ? node.x + node.width * 0.25 : node.x;
+      ly = node.y + node.height / 2;
+      break;
   }
+  if (!node.rotation) return { x: lx, y: ly };
+  const cx = node.x + node.width / 2;
+  const cy = node.y + node.height / 2;
+  const rad = (node.rotation * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const dx = lx - cx;
+  const dy = ly - cy;
+  return {
+    x: cx + dx * cos - dy * sin,
+    y: cy + dx * sin + dy * cos,
+  };
 }
 
 export function computeConnectorPath(

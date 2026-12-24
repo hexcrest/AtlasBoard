@@ -52,8 +52,25 @@ function openDb(): Promise<IDBDatabase> {
         }
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onblocked = () => {
+      dbPromise = null;
+      reject(new Error('IndexedDB upgrade blocked by another open tab.'));
+    };
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
   return dbPromise;
 }
@@ -139,19 +156,55 @@ export const dbStore = {
   getAllBoards: () => getAll<Board>('boards'),
   saveBoard: (b: Board) => putItem('boards', b),
   deleteBoard: async (boardId: string) => {
-    await deleteItem('boards', boardId);
-    const [nodes, conns, strokes, snaps] = await Promise.all([
+    const [allBoards, allNodes, allConns, allStrokes, allSnaps, allLinks] = await Promise.all([
+      getAll<Board>('boards'),
       getAll<CanvasNode>('nodes'),
       getAll<BoardConnector>('connectors'),
       getAll<FreehandStroke>('strokes'),
       getAll<BoardSnapshot>('snapshots'),
+      getAll<NodeLink>('links'),
     ]);
-    await Promise.all([
-      ...nodes.filter((n) => n.boardId === boardId).map((n) => deleteItem('nodes', n.id)),
-      ...conns.filter((c) => c.boardId === boardId).map((c) => deleteItem('connectors', c.id)),
-      ...strokes.filter((s) => s.boardId === boardId).map((s) => deleteItem('strokes', s.id)),
-      ...snaps.filter((s) => s.boardId === boardId).map((s) => deleteItem('snapshots', s.id)),
-    ]);
+    const deleteIds = new Set<string>([boardId]);
+    const queue = [boardId];
+    while (queue.length > 0) {
+      const pid = queue.shift()!;
+      for (const b of allBoards) {
+        if (b.parentBoardId === pid && !deleteIds.has(b.id)) {
+          deleteIds.add(b.id);
+          queue.push(b.id);
+        }
+      }
+    }
+    const referencedMediaElsewhere = new Set(
+      allNodes.filter((n) => !deleteIds.has(n.boardId) && n.mediaId).map((n) => n.mediaId!),
+    );
+    const orphanMediaIds = new Set(
+      allNodes
+        .filter((n) => deleteIds.has(n.boardId) && n.mediaId && !referencedMediaElsewhere.has(n.mediaId))
+        .map((n) => n.mediaId!),
+    );
+
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const stores: StoreName[] = ['boards', 'nodes', 'connectors', 'strokes', 'snapshots', 'links', 'media', 'prefs'];
+      const tx = db.transaction(stores, 'readwrite');
+      for (const bid of deleteIds) {
+        tx.objectStore('boards').delete(bid);
+        tx.objectStore('prefs').delete(`comments_${bid}`);
+      }
+      for (const n of allNodes) if (deleteIds.has(n.boardId)) tx.objectStore('nodes').delete(n.id);
+      for (const c of allConns) if (deleteIds.has(c.boardId)) tx.objectStore('connectors').delete(c.id);
+      for (const s of allStrokes) if (deleteIds.has(s.boardId)) tx.objectStore('strokes').delete(s.id);
+      for (const sn of allSnaps) if (deleteIds.has(sn.boardId)) tx.objectStore('snapshots').delete(sn.id);
+      for (const l of allLinks) {
+        if (deleteIds.has(l.sourceBoardId) || deleteIds.has(l.targetBoardId)) {
+          tx.objectStore('links').delete(l.id);
+        }
+      }
+      for (const mid of orphanMediaIds) tx.objectStore('media').delete(mid);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
   },
 
   getAllNodes: () => getAll<CanvasNode>('nodes'),
@@ -159,19 +212,30 @@ export const dbStore = {
   saveNode: (n: CanvasNode) => putItem('nodes', n),
   saveNodesBatch: (items: CanvasNode[]) => putBatch('nodes', items),
   deleteNode: async (nodeId: string) => {
-    await deleteItem('nodes', nodeId);
-    const [conns, links] = await Promise.all([
+    const [allNodes, conns, links] = await Promise.all([
+      getAll<CanvasNode>('nodes'),
       getAll<BoardConnector>('connectors'),
       getAll<NodeLink>('links'),
     ]);
-    await Promise.all([
-      ...conns
-        .filter((c) => c.fromNodeId === nodeId || c.toNodeId === nodeId)
-        .map((c) => deleteItem('connectors', c.id)),
-      ...links
-        .filter((l) => l.sourceNodeId === nodeId || l.targetNodeId === nodeId)
-        .map((l) => deleteItem('links', l.id)),
-    ]);
+    const target = allNodes.find((n) => n.id === nodeId);
+    const orphanMedia =
+      target?.mediaId && !allNodes.some((n) => n.id !== nodeId && n.mediaId === target.mediaId)
+        ? target.mediaId
+        : null;
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['nodes', 'connectors', 'links', 'media'], 'readwrite');
+      tx.objectStore('nodes').delete(nodeId);
+      for (const c of conns) {
+        if (c.fromNodeId === nodeId || c.toNodeId === nodeId) tx.objectStore('connectors').delete(c.id);
+      }
+      for (const l of links) {
+        if (l.sourceNodeId === nodeId || l.targetNodeId === nodeId) tx.objectStore('links').delete(l.id);
+      }
+      if (orphanMedia) tx.objectStore('media').delete(orphanMedia);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
   },
 
   getAllConnectors: () => getAll<BoardConnector>('connectors'),
@@ -217,24 +281,54 @@ export const dbStore = {
     connectors: BoardConnector[],
     strokes: FreehandStroke[]
   ) => {
-    const [oldNodes, oldConns, oldStrokes] = await Promise.all([
-      getAll<CanvasNode>('nodes'),
-      getAll<BoardConnector>('connectors'),
-      getAll<FreehandStroke>('strokes'),
-    ]);
-    await Promise.all([
-      ...oldNodes.filter((n) => n.boardId === boardId).map((n) => deleteItem('nodes', n.id)),
-      ...oldConns.filter((c) => c.boardId === boardId).map((c) => deleteItem('connectors', c.id)),
-      ...oldStrokes.filter((s) => s.boardId === boardId).map((s) => deleteItem('strokes', s.id)),
-    ]);
-    await Promise.all([
-      ...nodes.map((n) => putItem('nodes', n)),
-      ...connectors.map((c) => putItem('connectors', c)),
-      ...strokes.map((s) => putItem('strokes', s)),
-    ]);
+    const db = await openDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(['nodes', 'connectors', 'strokes'], 'readwrite');
+      const deleteBoardRecords = (storeName: 'nodes' | 'connectors' | 'strokes') =>
+        new Promise<void>((res, rej) => {
+          const store = tx.objectStore(storeName);
+          if (store.indexNames.contains('by_board')) {
+            const req = store.index('by_board').getAllKeys(IDBKeyRange.only(boardId));
+            req.onsuccess = () => {
+              for (const k of req.result) store.delete(k);
+              res();
+            };
+            req.onerror = () => rej(req.error);
+          } else {
+            const req = store.getAll();
+            req.onsuccess = () => {
+              for (const row of req.result as Array<{ id: string; boardId: string }>) {
+                if (row.boardId === boardId) store.delete(row.id);
+              }
+              res();
+            };
+            req.onerror = () => rej(req.error);
+          }
+        });
+
+      Promise.all([
+        deleteBoardRecords('nodes'),
+        deleteBoardRecords('connectors'),
+        deleteBoardRecords('strokes'),
+      ])
+        .then(() => {
+          const nStore = tx.objectStore('nodes');
+          const cStore = tx.objectStore('connectors');
+          const sStore = tx.objectStore('strokes');
+          for (const n of nodes) nStore.put(n);
+          for (const c of connectors) cStore.put(c);
+          for (const s of strokes) sStore.put(s);
+        })
+        .catch(reject);
+
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
   },
 
   clearUserWorkspaceData: async (): Promise<void> => {
+    const allPrefs = await getAll<{ key: string; value: unknown }>('prefs');
+    const commentKeys = allPrefs.filter((p) => p.key.startsWith('comments_')).map((p) => p.key);
     const db = await openDb();
     const storesToClear: StoreName[] = [
       'folders',
@@ -244,12 +338,15 @@ export const dbStore = {
       'strokes',
       'links',
       'snapshots',
+      'media',
     ];
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(storesToClear, 'readwrite');
+      const tx = db.transaction([...storesToClear, 'prefs'], 'readwrite');
       for (const s of storesToClear) {
         tx.objectStore(s).clear();
       }
+      const prefStore = tx.objectStore('prefs');
+      for (const k of commentKeys) prefStore.delete(k);
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });

@@ -19,25 +19,38 @@ async function hashPassword(password: string, salt: string): Promise<string> {
 }
 
 export async function getActiveSessionUser(): Promise<UserAccount | null> {
-  const savedId = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
+  let savedId: string | null = null;
+  try {
+    savedId = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
+  } catch {
+    return null;
+  }
   if (!savedId) return null;
   const user = await dbStore.getUserById(savedId);
   return user ?? null;
 }
 
 export function persistSession(userId: string, rememberMe: boolean): void {
-  if (rememberMe) {
-    localStorage.setItem(SESSION_KEY, userId);
-    sessionStorage.removeItem(SESSION_KEY);
-  } else {
-    sessionStorage.setItem(SESSION_KEY, userId);
-    localStorage.removeItem(SESSION_KEY);
+  try {
+    if (rememberMe) {
+      localStorage.setItem(SESSION_KEY, userId);
+      sessionStorage.removeItem(SESSION_KEY);
+    } else {
+      sessionStorage.setItem(SESSION_KEY, userId);
+      localStorage.removeItem(SESSION_KEY);
+    }
+  } catch {
+    // ignore storage restriction
   }
 }
 
 export function clearSession(): void {
-  localStorage.removeItem(SESSION_KEY);
-  sessionStorage.removeItem(SESSION_KEY);
+  try {
+    localStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 export async function findUserByEmail(email: string): Promise<UserAccount | null> {
@@ -113,7 +126,7 @@ export async function loginOrRegisterWithProvider(params: {
   rememberMe: boolean;
 }): Promise<UserAccount> {
   const defaultEmail =
-    params.email?.trim().toLowerCase() || 'user@gmail.com';
+    params.email?.trim().toLowerCase() || `user-${uid().slice(0, 8)}@atlasboard.app`;
 
   const existing = await findUserByEmail(defaultEmail);
   if (existing) {
@@ -187,9 +200,9 @@ export async function seedStarterDocumentsForUser(ownerId: string): Promise<void
   await dbStore.saveBoard(welcomeBoard);
   await dbStore.replaceBoardContent(welcomeId, welcomePayload.nodes, welcomePayload.connectors, welcomePayload.strokes);
 
-  // Seed System Architecture and App Roadmap starter documents
+  // Seed System Architecture (1) and App Roadmap (3) starter documents
   for (let i = 0; i < 2; i++) {
-    const spec = STARTER_TEMPLATES[i === 0 ? 0 : 2];
+    const spec = STARTER_TEMPLATES[i === 0 ? 1 : 3];
     const bId = uid();
     const b: Board = {
       id: bId,

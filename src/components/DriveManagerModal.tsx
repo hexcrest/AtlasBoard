@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ChevronRight,
   Cloud,
@@ -59,14 +59,21 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [movingFile, setMovingFile] = useState<DriveBoardFileSummary | null>(null);
+  const loadSeqRef = useRef(0);
+  const renameCommitRef = useRef(false);
 
   const loadFolder = useCallback(async (targetId?: string, trail?: Array<{ id: string; name: string }>) => {
     const tok = getValidDriveAccessToken();
-    if (!tok) return;
+    if (!tok) {
+      setError('Google Drive session expired. Please reconnect Google Drive.');
+      return;
+    }
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     try {
       const res = await listDriveFolderContents(tok, targetId);
+      if (seq !== loadSeqRef.current) return;
       setRootFolderId(res.rootFolderId);
       setCurrentFolderId(res.currentFolderId);
       setFolders(res.folders);
@@ -77,9 +84,9 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
         setBreadcrumbs([{ id: res.rootFolderId, name: 'AtlasBoard (Drive)' }]);
       }
     } catch (e) {
-      setError((e as Error).message);
+      if (seq === loadSeqRef.current) setError((e as Error).message);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -103,11 +110,13 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
   };
 
   const handleRename = async (id: string) => {
+    if (renameCommitRef.current) return;
     const tok = getValidDriveAccessToken();
     if (!tok || !renameDraft.trim()) {
       setRenamingId(null);
       return;
     }
+    renameCommitRef.current = true;
     setLoading(true);
     try {
       await renameDriveItem(tok, id, renameDraft.trim());
@@ -116,15 +125,19 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
     } catch (e) {
       setError((e as Error).message);
       setLoading(false);
+    } finally {
+      renameCommitRef.current = false;
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (id: string, label: string) => {
+    if (!window.confirm(`Delete "${label}" from Google Drive?`)) return;
     const tok = getValidDriveAccessToken();
     if (!tok) return;
     setLoading(true);
     try {
       await deleteDriveBoardFile(tok, id);
+      if (movingFile?.id === id) setMovingFile(null);
       await loadFolder(currentFolderId, breadcrumbs);
     } catch (e) {
       setError((e as Error).message);
@@ -199,10 +212,19 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
               <div className="flex items-center gap-2">
                 {activeBoard && (
                   <button
-                    onClick={() => void onSelectBoardFolderForSync(currentFolderId || null)}
-                    className="px-2.5 py-1.5 rounded-lg border border-[#CED4DB] bg-white hover:bg-[#F2F3F5] font-medium"
+                    disabled={loading}
+                    onClick={async () => {
+                      setLoading(true);
+                      try {
+                        await onSelectBoardFolderForSync(currentFolderId || null);
+                        await loadFolder(currentFolderId, breadcrumbs);
+                      } finally {
+                        setLoading(false);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-[#CED4DB] bg-white hover:bg-[#F2F3F5] font-medium max-w-[200px] truncate disabled:opacity-50"
                   >
-                    Save "{activeBoard.title}" Here
+                    Save &ldquo;{activeBoard.title}&rdquo; Here
                   </button>
                 )}
                 <button
@@ -213,8 +235,15 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                 </button>
                 <button
                   onClick={async () => {
-                    await onSyncAllToDrive();
-                    await loadFolder(currentFolderId, breadcrumbs);
+                    setLoading(true);
+                    try {
+                      await onSyncAllToDrive();
+                      await loadFolder(currentFolderId, breadcrumbs);
+                    } catch (e) {
+                      setError((e as Error).message);
+                    } finally {
+                      setLoading(false);
+                    }
                   }}
                   disabled={loading}
                   className="px-2.5 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#111318] flex items-center gap-1 disabled:opacity-50"
@@ -228,10 +257,10 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
             <div className="px-6 py-2 border-b border-[#F2F3F5] flex items-center gap-1 overflow-x-auto">
               {breadcrumbs.map((bc, idx) => (
                 <React.Fragment key={bc.id}>
-                  {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF]" />}
+                  {idx > 0 && <ChevronRight className="w-3.5 h-3.5 text-[#9CA3AF] shrink-0" />}
                   <button
                     onClick={() => void loadFolder(bc.id, breadcrumbs.slice(0, idx + 1))}
-                    className={`px-1.5 py-0.5 rounded hover:bg-[#F2F3F5] ${
+                    className={`px-1.5 py-0.5 rounded hover:bg-[#F2F3F5] whitespace-nowrap shrink-0 ${
                       idx === breadcrumbs.length - 1 ? 'font-bold text-[#282C33]' : 'text-[#2888FA]'
                     }`}
                   >
@@ -295,6 +324,10 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                             onBlur={() => void handleRename(folder.id)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') void handleRename(folder.id);
+                              if (e.key === 'Escape') {
+                                renameCommitRef.current = true;
+                                setRenamingId(null);
+                              }
                             }}
                             className="flex-1 rounded border border-[#2888FA] px-1.5 py-0.5 outline-none"
                           />
@@ -321,7 +354,7 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                             <Pencil className="w-3.5 h-3.5" />
                           </button>
                           <button
-                            onClick={() => void handleDelete(folder.id)}
+                            onClick={() => void handleDelete(folder.id, folder.name)}
                             className="p-1 rounded hover:bg-rose-50 text-rose-500"
                             title="Delete folder"
                           >
@@ -353,6 +386,10 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                             onBlur={() => void handleRename(file.id)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') void handleRename(file.id);
+                              if (e.key === 'Escape') {
+                                renameCommitRef.current = true;
+                                setRenamingId(null);
+                              }
                             }}
                             className="flex-1 rounded border border-[#2888FA] px-2 py-0.5 outline-none"
                           />
@@ -403,7 +440,7 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                             </a>
                           )}
                           <button
-                            onClick={() => void handleDelete(file.id)}
+                            onClick={() => void handleDelete(file.id, file.name)}
                             className="p-1.5 rounded hover:bg-rose-50 text-rose-500"
                             title="Delete from Drive"
                           >
@@ -423,14 +460,17 @@ export const DriveManagerModal: React.FC<DriveManagerModalProps> = ({
                     <button onClick={() => setMovingFile(null)}><X className="w-3.5 h-3.5" /></button>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
-                    {rootFolderId && (
-                      <button
-                        onClick={() => void handleMove(rootFolderId)}
-                        className="px-2.5 py-1 rounded bg-white border border-[#BFDBFE] hover:border-[#2888FA] font-semibold"
-                      >
-                        AtlasBoard (Root)
-                      </button>
-                    )}
+                    {breadcrumbs
+                      .filter((bc) => bc.id !== currentFolderId)
+                      .map((bc) => (
+                        <button
+                          key={bc.id}
+                          onClick={() => void handleMove(bc.id)}
+                          className="px-2.5 py-1 rounded bg-white border border-[#BFDBFE] hover:border-[#2888FA] font-semibold"
+                        >
+                          {bc.id === rootFolderId ? 'AtlasBoard (Root)' : bc.name}
+                        </button>
+                      ))}
                     {folders.map((f) => (
                       <button
                         key={f.id}

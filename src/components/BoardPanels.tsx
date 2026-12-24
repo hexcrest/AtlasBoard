@@ -53,7 +53,7 @@ export const KanbanView: React.FC<{
           >
             <div className="flex items-center justify-between">
               <span className="font-bold text-sm">{KANBAN_LABELS[status]}</span>
-              <span className="px-2 py-0.5 rounded-full text-xs bg-sky-500/20 text-sky-400 font-semibold">
+              <span className={`px-2 py-0.5 rounded-full text-xs font-semibold ${darkTheme ? 'bg-sky-500/20 text-sky-400' : 'bg-sky-100 text-sky-700'}`}>
                 {colNodes.length}
               </span>
             </div>
@@ -70,7 +70,9 @@ export const KanbanView: React.FC<{
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: n.colorHex }} />
                     <span className="font-semibold text-xs truncate">{n.title || n.type}</span>
                   </div>
-                  {n.content && <p className="text-[11px] opacity-70 line-clamp-2 mb-2">{n.content}</p>}
+                  {n.content && !n.content.startsWith('data:image/') && (
+                    <p className="text-[11px] opacity-70 line-clamp-2 mb-2">{n.content}</p>
+                  )}
                   <div className="flex flex-wrap gap-1">
                     {cols
                       .filter((t) => t !== status)
@@ -137,12 +139,14 @@ export const TableView: React.FC<{
                 ['status', 'Status'],
                 ['updatedAt', 'Updated'],
               ].map(([k, label]) => (
-                <th
-                  key={k}
-                  onClick={() => toggleSort(k as typeof sortBy)}
-                  className="px-4 py-3 font-bold cursor-pointer hover:text-sky-400"
-                >
-                  {label} {sortBy === k ? (asc ? '↑' : '↓') : ''}
+                <th key={k} className="px-4 py-3 font-bold">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort(k as typeof sortBy)}
+                    className="hover:text-[#2888FA] font-bold flex items-center gap-1"
+                  >
+                    {label} {sortBy === k ? (asc ? '↑' : '↓') : ''}
+                  </button>
                 </th>
               ))}
             </tr>
@@ -151,12 +155,21 @@ export const TableView: React.FC<{
             {sorted.map((n) => (
               <tr
                 key={n.id}
+                tabIndex={0}
                 onClick={() => onJumpToNode(n)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onJumpToNode(n);
+                  }
+                }}
                 className={`border-t cursor-pointer hover:bg-sky-500/10 ${darkTheme ? 'border-[#3F424B]' : 'border-slate-200'}`}
               >
-                <td className="px-4 py-2.5 font-medium flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: n.colorHex }} />
-                  {n.title || '(Untitled)'}
+                <td className="px-4 py-2.5 font-medium">
+                  <div className="flex items-center gap-2">
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: n.colorHex }} />
+                    <span className="truncate">{n.title || '(Untitled)'}</span>
+                  </div>
                 </td>
                 <td className="px-4 py-2.5 opacity-80">{n.type}</td>
                 <td className="px-4 py-2.5 opacity-75">{n.tags.join(', ') || '-'}</td>
@@ -177,14 +190,26 @@ export const NodeEditorModal: React.FC<{
   onSave: (u: CanvasNode) => void;
   onClose: () => void;
 }> = ({ node, darkTheme, onSave, onClose }) => {
+  const isImageDataUri = node.type === 'IMAGE' && node.content.startsWith('data:image/');
   const [title, setTitle] = useState(node.title);
-  const [content, setContent] = useState(node.content);
+  const [content, setContent] = useState(isImageDataUri ? '' : node.content);
   const [tagsText, setTagsText] = useState(node.tags.join(', '));
   const [colorHex, setColorHex] = useState(node.colorHex);
   const [checklist, setChecklist] = useState<ChecklistItem[]>(node.checklist);
   const [newCheck, setNewCheck] = useState('');
   const [codeLang, setCodeLang] = useState(node.codeLanguage);
   const [kanbanStatus, setKanbanStatus] = useState<KanbanStatus>(node.kanbanStatus);
+
+  useEffect(() => {
+    const isDataUri = node.type === 'IMAGE' && node.content.startsWith('data:image/');
+    setTitle(node.title);
+    setContent(isDataUri ? '' : node.content);
+    setTagsText(node.tags.join(', '));
+    setColorHex(node.colorHex);
+    setChecklist(node.checklist);
+    setCodeLang(node.codeLanguage);
+    setKanbanStatus(node.kanbanStatus);
+  }, [node.id]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
@@ -196,7 +221,7 @@ export const NodeEditorModal: React.FC<{
       >
         <div className="flex items-center justify-between">
           <h2 className="font-bold text-base">Edit {node.type}</h2>
-          <button onClick={onClose} className="p-1 rounded-lg hover:bg-slate-500/20">
+          <button onClick={onClose} aria-label="Close Editor" className="p-1 rounded-lg hover:bg-slate-500/20">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -208,15 +233,17 @@ export const NodeEditorModal: React.FC<{
           className="w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-sm outline-none focus:border-sky-400"
         />
 
-        <textarea
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          rows={5}
-          placeholder={node.type === 'CODE' ? 'Paste source code...' : 'Markdown / notes / caption...'}
-          className={`w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-sm outline-none focus:border-sky-400 ${
-            node.type === 'CODE' ? 'font-mono text-xs' : ''
-          }`}
-        />
+        {!isImageDataUri && (
+          <textarea
+            value={content}
+            onChange={(e) => setContent(e.target.value)}
+            rows={5}
+            placeholder={node.type === 'CODE' ? 'Paste source code...' : 'Markdown / notes / caption...'}
+            className={`w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-sm outline-none focus:border-sky-400 ${
+              node.type === 'CODE' ? 'font-mono text-xs' : ''
+            }`}
+          />
+        )}
 
         {node.type === 'CODE' && (
           <div className="flex flex-wrap gap-1.5">
@@ -277,7 +304,7 @@ export const NodeEditorModal: React.FC<{
                     setNewCheck('');
                   }
                 }}
-                className="px-3 py-1 rounded-lg bg-sky-500/20 text-sky-400 text-xs font-semibold"
+                className={`px-3 py-1 rounded-lg text-xs font-semibold ${darkTheme ? 'bg-sky-500/20 text-sky-400' : 'bg-sky-100 text-sky-700'}`}
               >
                 Add
               </button>
@@ -312,8 +339,15 @@ export const NodeEditorModal: React.FC<{
               key={c.hex}
               onClick={() => setColorHex(c.hex)}
               style={{ backgroundColor: c.hex }}
-              className={`w-7 h-7 rounded-full border-2 ${colorHex === c.hex ? 'border-white scale-110' : 'border-transparent'}`}
+              className={`w-7 h-7 rounded-full border-2 ${
+                colorHex === c.hex
+                  ? darkTheme
+                    ? 'border-white scale-110 ring-2 ring-white/50'
+                    : 'border-slate-900 scale-110 ring-2 ring-slate-900/30'
+                  : 'border-transparent'
+              }`}
               title={c.name}
+              aria-label={c.name}
             />
           ))}
         </div>
@@ -331,9 +365,10 @@ export const NodeEditorModal: React.FC<{
               onSave({
                 ...node,
                 title,
-                content,
+                content: isImageDataUri ? node.content : content,
                 tags,
                 colorHex,
+                ...(node.stickyFillHex ? { stickyFillHex: colorHex } : {}),
                 checklist,
                 codeLanguage: codeLang,
                 kanbanStatus,
@@ -377,8 +412,8 @@ export const ConnectorEditorModal: React.FC<{
           placeholder="Optional edge label"
           className="w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-xs outline-none"
         />
-        <div className="grid grid-cols-4 gap-1.5">
-          {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+        <div className="grid grid-cols-5 gap-1.5">
+          {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'CYCLICAL', 'SKETCH'] as ConnectorStyle[]).map((st) => (
             <button
               key={st}
               onClick={() => setStyle(st)}
@@ -422,21 +457,50 @@ export const FullscreenPdfModal: React.FC<{
 }> = ({ node, darkTheme, onUpdatePage, onClose }) => {
   const [page, setPage] = useState(node.pdfPage);
   const [imgUrl, setImgUrl] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleClose = () => {
+    onUpdatePage(page);
+    onClose();
+  };
 
   useEffect(() => {
     let active = true;
+    setImgUrl(null);
+    setErrorMsg(null);
     (async () => {
-      if (!node.mediaId) return;
-      const rec = await dbStore.getMedia(node.mediaId);
-      if (!rec || !active) return;
-      const url = await renderPdfPageToDataUrl(rec.blob, page, 2.0);
-      if (active) setImgUrl(url);
+      try {
+        if (!node.mediaId) {
+          setErrorMsg('PDF file unavailable locally.');
+          return;
+        }
+        const rec = await dbStore.getMedia(node.mediaId);
+        if (!rec || !active) return;
+        const url = await renderPdfPageToDataUrl(rec.blob, page, 2.0);
+        if (active) setImgUrl(url);
+      } catch {
+        if (active) setErrorMsg('Could not render PDF page.');
+      }
     })();
     return () => { active = false; };
   }, [node.mediaId, page]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft' && page > 0) setPage((p) => Math.max(0, p - 1));
+      else if (e.key === 'ArrowRight' && page + 1 < node.pdfPageCount) setPage((p) => p + 1);
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        onUpdatePage(page);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [page, node.pdfPageCount, onUpdatePage, onClose]);
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4" onClick={handleClose}>
       <div
         onClick={(e) => e.stopPropagation()}
         className={`w-full max-w-4xl h-[90vh] rounded-2xl border p-4 flex flex-col gap-3 ${
@@ -444,22 +508,38 @@ export const FullscreenPdfModal: React.FC<{
         }`}
       >
         <div className="flex items-center justify-between">
-          <span className="font-bold text-sm">{node.title}</span>
-          <div className="flex items-center gap-2 text-xs">
-            <button onClick={() => page > 0 && setPage(page - 1)} className="p-1.5 rounded-lg hover:bg-slate-500/20">
+          <span className="font-bold text-sm truncate">{node.title}</span>
+          <div className="flex items-center gap-2 text-xs shrink-0">
+            <button
+              disabled={page <= 0}
+              onClick={() => page > 0 && setPage(page - 1)}
+              aria-label="Previous PDF Page"
+              className="p-1.5 rounded-lg hover:bg-slate-500/20 disabled:opacity-35"
+            >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <span>Page {page + 1} / {Math.max(1, node.pdfPageCount)}</span>
-            <button onClick={() => page + 1 < node.pdfPageCount && setPage(page + 1)} className="p-1.5 rounded-lg hover:bg-slate-500/20">
+            <button
+              disabled={page + 1 >= node.pdfPageCount}
+              onClick={() => page + 1 < node.pdfPageCount && setPage(page + 1)}
+              aria-label="Next PDF Page"
+              className="p-1.5 rounded-lg hover:bg-slate-500/20 disabled:opacity-35"
+            >
               <ChevronRight className="w-4 h-4" />
             </button>
-            <button onClick={() => { onUpdatePage(page); onClose(); }} className="p-1.5 rounded-lg hover:bg-slate-500/20">
+            <button onClick={handleClose} aria-label="Close PDF Reader" className="p-1.5 rounded-lg hover:bg-slate-500/20">
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
         <div className="flex-1 min-h-0 rounded-xl bg-white overflow-auto flex items-center justify-center p-2">
-          {imgUrl ? <img src={imgUrl} alt="PDF" className="max-w-full max-h-full object-contain" /> : <span className="text-slate-500 text-sm">Rendering PDF...</span>}
+          {errorMsg ? (
+            <span className="text-rose-600 text-sm">{errorMsg}</span>
+          ) : imgUrl ? (
+            <img src={imgUrl} alt="PDF" className="max-w-full max-h-full object-contain" />
+          ) : (
+            <span className="text-slate-500 text-sm">Rendering PDF...</span>
+          )}
         </div>
       </div>
     </div>
@@ -477,14 +557,15 @@ export const GlobalSearchModal: React.FC<{
   const hits = useMemo<SearchHit[]>(() => {
     const q = query.trim().toLowerCase();
     if (!q) return [];
-    const boardsMap = new Map(allBoards.map((b) => [b.id, b]));
+    const boardsMap = new Map(allBoards.filter((b) => !b.trashed).map((b) => [b.id, b]));
     const out: SearchHit[] = [];
     for (const n of allNodes) {
       const board = boardsMap.get(n.boardId);
       if (!board) continue;
-      const hay = `${n.title}\n${n.content}\n${n.tags.join(' ')}\n${n.checklist.map((c) => c.text).join(' ')}\n${n.codeLanguage}`.toLowerCase();
+      const bodyText = n.type === 'IMAGE' && n.content.startsWith('data:image/') ? '' : n.content;
+      const hay = `${n.title}\n${bodyText}\n${n.tags.join(' ')}\n${n.checklist.map((c) => c.text).join(' ')}\n${n.codeLanguage}`.toLowerCase();
       if (hay.includes(q)) {
-        out.push({ node: n, board, snippet: n.content.slice(0, 90) || n.tags.join(', ') });
+        out.push({ node: n, board, snippet: bodyText.slice(0, 90) || n.tags.join(', ') });
       }
     }
     return out;
@@ -507,10 +588,10 @@ export const GlobalSearchModal: React.FC<{
             placeholder="Search across all boards, notes, checklists, code, tags..."
             className="flex-1 bg-transparent text-sm outline-none"
           />
-          <button onClick={onClose}><X className="w-4 h-4" /></button>
+          <button onClick={onClose} aria-label="Close Search"><X className="w-4 h-4" /></button>
         </div>
         <div className="max-h-80 overflow-y-auto flex flex-col gap-2">
-          {query && hits.length === 0 && <p className="text-xs opacity-60">No matching cards found offline.</p>}
+          {query && hits.length === 0 && <p className="text-xs opacity-60">No matching cards found.</p>}
           {hits.map((h) => (
             <button
               key={h.node.id}
@@ -521,7 +602,7 @@ export const GlobalSearchModal: React.FC<{
             >
               <div className="flex justify-between text-xs font-bold">
                 <span>{h.node.title || h.node.type}</span>
-                <span className="text-sky-400">{h.board.title}</span>
+                <span className={darkTheme ? 'text-sky-400' : 'text-[#2888FA]'}>{h.board.title}</span>
               </div>
               {h.snippet && <p className="text-[11px] opacity-70 truncate mt-0.5">{h.snippet}</p>}
             </button>
@@ -549,10 +630,10 @@ export const BacklinksPanel: React.FC<{
     : links;
 
   return (
-    <div className={`w-76 shrink-0 h-full border-l p-3 flex flex-col gap-2 ${darkTheme ? 'bg-[#23252A] border-[#3F424B]' : 'bg-white border-slate-200'}`}>
+    <div className={`w-76 shrink-0 h-full border-l p-3 flex flex-col gap-2 ${darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-slate-200 text-slate-900'}`}>
       <div className="flex items-center justify-between">
-        <span className="font-bold text-sm">Backlinks & References</span>
-        <button onClick={onClose}><X className="w-4 h-4" /></button>
+        <span className="font-bold text-sm">Backlinks &amp; References</span>
+        <button onClick={onClose} aria-label="Close Backlinks Panel"><X className="w-4 h-4" /></button>
       </div>
       <p className="text-[11px] opacity-65">
         {selectedNodeId ? 'Filtered to selected card' : 'All cross-board node links'}
@@ -570,10 +651,10 @@ export const BacklinksPanel: React.FC<{
               <div key={l.id} className={`rounded-xl border p-2.5 text-xs flex flex-col gap-1 ${darkTheme ? 'bg-[#2B2D31] border-[#3F424B]' : 'bg-slate-50 border-slate-200'}`}>
                 <span className="font-semibold">{s?.title || 'Card'} → {t?.title || 'Card'}</span>
                 <span className="text-[11px] opacity-65">{sb?.title} → {tb?.title}</span>
-                <div className="flex gap-3 text-[11px] pt-1">
-                  <button onClick={() => onNavigate(l.sourceBoardId, l.sourceNodeId)} className="text-sky-400 hover:underline">Source</button>
-                  <button onClick={() => onNavigate(l.targetBoardId, l.targetNodeId)} className="text-emerald-400 hover:underline">Target</button>
-                  <button onClick={() => onDeleteLink(l.id)} className="ml-auto text-rose-400 hover:underline">Remove</button>
+                <div className="flex gap-3 text-[11px] pt-1 font-semibold">
+                  <button onClick={() => onNavigate(l.sourceBoardId, l.sourceNodeId)} className={`${darkTheme ? 'text-sky-400' : 'text-sky-700'} hover:underline`}>Source</button>
+                  <button onClick={() => onNavigate(l.targetBoardId, l.targetNodeId)} className={`${darkTheme ? 'text-emerald-400' : 'text-emerald-700'} hover:underline`}>Target</button>
+                  <button onClick={() => onDeleteLink(l.id)} className={`ml-auto ${darkTheme ? 'text-rose-400' : 'text-rose-600'} hover:underline`}>Remove</button>
                 </div>
               </div>
             );
@@ -592,8 +673,8 @@ export const LinkPickerModal: React.FC<{
   onPickTarget: (target: CanvasNode) => void;
   onClose: () => void;
 }> = ({ sourceNode, allBoards, allNodes, darkTheme, onPickTarget, onClose }) => {
-  const boardsMap = useMemo(() => new Map(allBoards.map((b) => [b.id, b])), [allBoards]);
-  const candidates = allNodes.filter((n) => n.id !== sourceNode.id);
+  const boardsMap = useMemo(() => new Map(allBoards.filter((b) => !b.trashed).map((b) => [b.id, b])), [allBoards]);
+  const candidates = allNodes.filter((n) => n.id !== sourceNode.id && boardsMap.has(n.boardId));
 
   return (
     <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
@@ -604,8 +685,8 @@ export const LinkPickerModal: React.FC<{
         }`}
       >
         <div className="flex justify-between items-center">
-          <h3 className="font-bold text-sm">Link &quot;{sourceNode.title}&quot; to...</h3>
-          <button onClick={onClose}><X className="w-4 h-4" /></button>
+          <h3 className="font-bold text-sm truncate pr-2">Link &quot;{sourceNode.title}&quot; to...</h3>
+          <button onClick={onClose} aria-label="Close Link Picker"><X className="w-4 h-4" /></button>
         </div>
         <div className="max-h-72 overflow-y-auto flex flex-col gap-1.5">
           {candidates.map((c) => (
@@ -643,37 +724,49 @@ export const SnapshotsModal: React.FC<{
         }`}
       >
         <div className="flex justify-between items-center">
-          <h3 className="font-bold text-sm">Offline Version Snapshots</h3>
-          <button onClick={onClose}><X className="w-4 h-4" /></button>
+          <h3 className="font-bold text-sm">Version History Snapshots</h3>
+          <button onClick={onClose} aria-label="Close Snapshots"><X className="w-4 h-4" /></button>
         </div>
         <div className="flex gap-2">
           <input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                onCreateSnapshot(label.trim() || 'Manual Snapshot');
+                setLabel('Checkpoint');
+              }
+            }}
             className="flex-1 rounded-xl border border-slate-600/40 bg-transparent px-3 py-1.5 text-xs outline-none"
           />
           <button
-            onClick={() => { onCreateSnapshot(label || 'Manual Snapshot'); setLabel('Checkpoint'); }}
+            onClick={() => { onCreateSnapshot(label.trim() || 'Manual Snapshot'); setLabel('Checkpoint'); }}
             className="px-3 py-1.5 rounded-xl bg-sky-500 text-slate-950 font-bold text-xs"
           >
             Save Now
           </button>
         </div>
         <div className="max-h-72 overflow-y-auto flex flex-col gap-2">
-          {snapshots.map((s) => (
-            <div key={s.id} className={`flex items-center justify-between rounded-xl border p-2.5 text-xs ${darkTheme ? 'bg-[#2B2D31] border-[#3F424B]' : 'bg-slate-50 border-slate-200'}`}>
-              <div>
-                <div className="font-semibold">{s.label}</div>
-                <div className="text-[11px] opacity-65">{s.payload.nodes.length} cards • {new Date(s.createdAt).toLocaleString()}</div>
+          {snapshots.length === 0 ? (
+            <p className="text-xs opacity-60 py-4 text-center">No version snapshots saved yet.</p>
+          ) : (
+            snapshots.map((s) => (
+              <div key={s.id} className={`flex items-center justify-between rounded-xl border p-2.5 text-xs ${darkTheme ? 'bg-[#2B2D31] border-[#3F424B]' : 'bg-slate-50 border-slate-200'}`}>
+                <div>
+                  <div className="font-semibold">{s.label}</div>
+                  <div className="text-[11px] opacity-65">{s.payload.nodes.length} cards • {new Date(s.createdAt).toLocaleString()}</div>
+                </div>
+                <button
+                  onClick={() => { onRestoreSnapshot(s); onClose(); }}
+                  className={`px-2.5 py-1 rounded-lg font-semibold ${
+                    darkTheme ? 'bg-sky-500/20 text-sky-400 hover:bg-sky-500/30' : 'bg-sky-100 text-sky-700 hover:bg-sky-200'
+                  }`}
+                >
+                  Restore
+                </button>
               </div>
-              <button
-                onClick={() => { onRestoreSnapshot(s); onClose(); }}
-                className="px-2.5 py-1 rounded-lg bg-sky-500/20 text-sky-400 font-semibold hover:bg-sky-500/30"
-              >
-                Restore
-              </button>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     </div>
@@ -688,13 +781,13 @@ export const TemplatesModal: React.FC<{
   <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4" onClick={onClose}>
     <div
       onClick={(e) => e.stopPropagation()}
-      className={`w-full max-w-lg rounded-2xl border p-5 shadow-2xl flex flex-col gap-3 ${
+      className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl border p-5 shadow-2xl flex flex-col gap-3 ${
         darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-slate-200 text-slate-900'
       }`}
     >
       <div className="flex justify-between items-center">
-        <h3 className="font-bold text-base">Offline Starter Templates</h3>
-        <button onClick={onClose}><X className="w-4 h-4" /></button>
+        <h3 className="font-bold text-base">Starter Templates</h3>
+        <button onClick={onClose} aria-label="Close Templates"><X className="w-4 h-4" /></button>
       </div>
       {STARTER_TEMPLATES.map((t) => (
         <button
@@ -733,20 +826,20 @@ export const ExportBackupModal: React.FC<{
       }`}
     >
       <div className="flex justify-between items-center mb-1">
-        <h3 className="font-bold text-base">Portable Backup & Exports</h3>
-        <button onClick={onClose}><X className="w-4 h-4" /></button>
+        <h3 className="font-bold text-base">Backup &amp; Exports</h3>
+        <button onClick={onClose} aria-label="Close Export Modal"><X className="w-4 h-4" /></button>
       </div>
       <p className="text-xs opacity-70 mb-1">Export boards with embedded media as portable .atlas archives or static files.</p>
 
       <button onClick={() => { onExportAtlas(); onClose(); }} className="w-full py-2 rounded-xl bg-sky-500 text-slate-950 font-bold text-xs flex items-center justify-center gap-2">
         <Archive className="w-4 h-4" /> Export Portable .atlas (.zip)
       </button>
-      <label className="w-full py-2 rounded-xl border border-slate-600/50 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-500/15">
+      <label className="w-full py-2 rounded-xl border border-slate-600/50 text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer hover:bg-slate-500/15 focus-within:ring-2 focus-within:ring-[#2888FA]">
         <Upload className="w-4 h-4" /> Import .atlas Archive
         <input
           type="file"
           accept=".atlas,.zip"
-          className="hidden"
+          className="sr-only"
           onChange={(e) => {
             const f = e.target.files?.[0];
             if (f) { onImportAtlas(f); onClose(); }

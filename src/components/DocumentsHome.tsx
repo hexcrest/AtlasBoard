@@ -1,6 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bell,
+  Check,
   ChevronDown,
   Clock,
   Cloud,
@@ -89,6 +90,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
   onSelectFolder,
   onOpenBoard,
   onCreateBlankBoard,
+  onOpenBoardSettings,
   onCreateFromTemplate,
   onCreateFolder,
   onDeleteFolder,
@@ -108,14 +110,67 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
   const [sortBy, setSortBy] = useState<'updated' | 'title' | 'created'>('updated');
   const [showNewMenu, setShowNewMenu] = useState(false);
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const [workspaceDraft, setWorkspaceDraft] = useState(user.workspaceName || 'Personal Workspace');
   const [showUserMenu, setShowUserMenu] = useState(false);
+  const [showNotifications, setShowNotifications] = useState(false);
+  const [showHomeHelp, setShowHomeHelp] = useState(false);
   const [openMenuBoardId, setOpenMenuBoardId] = useState<string | null>(null);
   const [shareModalBoard, setShareModalBoard] = useState<Board | null>(null);
+  const [copiedShareId, setCopiedShareId] = useState(false);
   const [newFolderModal, setNewFolderModal] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [renameTarget, setRenameTarget] = useState<Board | null>(null);
   const [renameText, setRenameText] = useState('');
   const [moveTarget, setMoveTarget] = useState<Board | null>(null);
+
+  const VIRTUAL_FOLDERS = useMemo(
+    () => new Set(['recent', 'my-documents', 'google-drive', 'starred', 'shared', 'templates', 'trash']),
+    [],
+  );
+  const activeCustomFolderId = VIRTUAL_FOLDERS.has(activeFolder) ? null : activeFolder;
+
+  const closeAllMenus = () => {
+    setShowNewMenu(false);
+    setShowWorkspaceMenu(false);
+    setShowUserMenu(false);
+    setShowNotifications(false);
+    setOpenMenuBoardId(null);
+  };
+
+  useEffect(() => {
+    setWorkspaceDraft(user.workspaceName || 'Personal Workspace');
+  }, [user.workspaceName]);
+
+  useEffect(() => {
+    const onPointerDown = () => {
+      setShowNewMenu(false);
+      setShowWorkspaceMenu(false);
+      setShowUserMenu(false);
+      setShowNotifications(false);
+      setOpenMenuBoardId(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowNewMenu(false);
+        setShowWorkspaceMenu(false);
+        setShowUserMenu(false);
+        setShowNotifications(false);
+        setOpenMenuBoardId(null);
+        setShowHomeHelp(false);
+        setShareModalBoard(null);
+        setNewFolderModal(false);
+        setNewFolderName('');
+        setRenameTarget(null);
+        setMoveTarget(null);
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const atlasInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -200,14 +255,59 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
           <div className="p-4 border-b border-[#F2F3F5] flex flex-col gap-3">
             <AtlasWordmark />
 
-            <div className="px-2.5 py-1.5 rounded-lg border border-[#DFE3E8] bg-[#FAFBFC] text-xs font-semibold truncate">
-              {user.workspaceName || 'Personal Workspace'}
+            <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => {
+                  const next = !showWorkspaceMenu;
+                  closeAllMenus();
+                  setShowWorkspaceMenu(next);
+                }}
+                className="w-full px-2.5 py-1.5 rounded-lg border border-[#DFE3E8] bg-[#FAFBFC] hover:bg-[#F2F3F5] text-xs font-semibold flex items-center justify-between gap-2"
+              >
+                <span className="truncate">{user.workspaceName || 'Personal Workspace'}</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-60 shrink-0" />
+              </button>
+              {showWorkspaceMenu && (
+                <div className="absolute left-0 right-0 mt-1 rounded-xl border border-[#DFE3E8] bg-white shadow-2xl p-2 z-50 text-xs space-y-2">
+                  <div className="font-bold text-[10px] uppercase tracking-wider text-[#6B7280] px-1">
+                    Workspace Name
+                  </div>
+                  <div className="flex gap-1">
+                    <input
+                      value={workspaceDraft}
+                      onChange={(e) => setWorkspaceDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && workspaceDraft.trim()) {
+                          onSwitchWorkspace(workspaceDraft.trim());
+                          setShowWorkspaceMenu(false);
+                        }
+                      }}
+                      className="flex-1 min-w-0 rounded border border-[#CED4DB] px-2 py-1 text-xs outline-none focus:border-[#282C33]"
+                    />
+                    <button
+                      onClick={() => {
+                        if (workspaceDraft.trim()) {
+                          onSwitchWorkspace(workspaceDraft.trim());
+                          setShowWorkspaceMenu(false);
+                        }
+                      }}
+                      className="px-2 py-1 rounded bg-[#282C33] text-white font-semibold"
+                    >
+                      Save
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* + New Button */}
-            <div className="relative">
+            <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
               <button
-                onClick={() => setShowNewMenu((v) => !v)}
+                onClick={() => {
+                  const next = !showNewMenu;
+                  closeAllMenus();
+                  setShowNewMenu(next);
+                }}
                 className="w-full py-2.5 px-3 rounded-lg bg-[#282C33] hover:bg-[#1a1d22] text-white font-semibold text-sm flex items-center justify-center gap-2 shadow-sm transition-colors"
               >
                 <Plus className="w-4 h-4 text-[#FA7811]" /> New
@@ -217,11 +317,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                   <button
                     onClick={() => {
                       setShowNewMenu(false);
-                      onCreateBlankBoard(
-                        activeFolder !== 'recent' && activeFolder !== 'my-documents' && activeFolder !== 'starred' && activeFolder !== 'shared' && activeFolder !== 'templates' && activeFolder !== 'trash'
-                          ? activeFolder
-                          : null
-                      );
+                      onCreateBlankBoard(activeCustomFolderId);
                     }}
                     className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] flex items-center gap-2.5 font-medium"
                   >
@@ -312,10 +408,13 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        onDeleteFolder(f.id);
+                        if (window.confirm(`Delete folder "${f.name}"? Documents inside will move to My Documents.`)) {
+                          onDeleteFolder(f.id);
+                        }
                       }}
-                      className="opacity-0 group-hover:opacity-70 hover:!opacity-100 text-rose-500"
+                      className="opacity-0 group-hover:opacity-75 group-focus-within:opacity-75 hover:!opacity-100 text-rose-500"
                       title="Delete folder"
+                      aria-label={`Delete folder ${f.name}`}
                     >
                       <Trash2 className="w-3.5 h-3.5" />
                     </button>
@@ -363,9 +462,10 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
               </button>
             )}
             <button
-              onClick={onOpenCloudSettings}
+              onClick={onOpenBoardSettings}
               className="p-1.5 rounded-md border border-[#DFE3E8] bg-white hover:bg-[#F2F3F5] text-[#4B5563]"
               title="Board Settings"
+              aria-label="Board Settings"
             >
               <Settings className="w-3.5 h-3.5" />
             </button>
@@ -389,16 +489,47 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
           </div>
 
           <div className="flex items-center gap-3">
-            <button className="p-2 rounded-lg hover:bg-[#F2F3F5] text-[#4B5563]" title="Notifications">
-              <Bell className="w-4 h-4" />
-            </button>
-            <button className="p-2 rounded-lg hover:bg-[#F2F3F5] text-[#4B5563]" title="Help">
+            <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
+              <button
+                onClick={() => {
+                  const next = !showNotifications;
+                  closeAllMenus();
+                  setShowNotifications(next);
+                }}
+                className="p-2 rounded-lg hover:bg-[#F2F3F5] text-[#4B5563]"
+                title="Notifications"
+                aria-label="Notifications"
+              >
+                <Bell className="w-4 h-4" />
+              </button>
+              {showNotifications && (
+                <div className="absolute right-0 mt-1.5 w-64 rounded-xl border border-[#DFE3E8] bg-white shadow-2xl p-3 z-50 text-xs space-y-1.5">
+                  <div className="font-bold text-[#282C33]">Workspace Activity</div>
+                  <p className="text-[#6B7280]">
+                    {driveConnected ? 'Google Drive auto-sync is connected.' : 'Click Sync Google Drive in the sidebar to back up your diagrams.'}
+                  </p>
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => {
+                closeAllMenus();
+                setShowHomeHelp(true);
+              }}
+              className="p-2 rounded-lg hover:bg-[#F2F3F5] text-[#4B5563]"
+              title="Help"
+              aria-label="Help"
+            >
               <HelpCircle className="w-4 h-4" />
             </button>
 
-            <div className="relative">
+            <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
               <button
-                onClick={() => setShowUserMenu((v) => !v)}
+                onClick={() => {
+                  const next = !showUserMenu;
+                  closeAllMenus();
+                  setShowUserMenu(next);
+                }}
                 className="flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[#DFE3E8] hover:bg-[#FAFBFC]"
               >
                 {user.picture ? (
@@ -421,15 +552,24 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     <div className="font-bold text-[#282C33] truncate">{user.name}</div>
                     <div className="text-[11px] text-[#6B7280] truncate">{user.email}</div>
                     <div className="mt-1 inline-block px-1.5 py-0.5 rounded bg-[#FFF7ED] text-[#AB4200] text-[10px] font-bold">
-                      Signed in via {user.provider}
+                      Signed in via {user.provider === 'google' ? 'Google' : 'Email'}
                     </div>
                   </div>
                   <button
                     onClick={() => {
                       setShowUserMenu(false);
+                      onOpenCloudSettings();
+                    }}
+                    className="w-full mt-1 px-2.5 py-2 rounded-lg hover:bg-[#FAFBFC] text-[#282C33] font-medium flex items-center gap-2"
+                  >
+                    <Cloud className="w-3.5 h-3.5 text-[#2888FA]" /> Sync &amp; Storage Settings
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowUserMenu(false);
                       onLogout();
                     }}
-                    className="w-full mt-1 px-2.5 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-semibold flex items-center gap-2"
+                    className="w-full px-2.5 py-2 rounded-lg hover:bg-rose-50 text-rose-600 font-semibold flex items-center gap-2"
                   >
                     <LogOut className="w-3.5 h-3.5" /> Log out
                   </button>
@@ -456,7 +596,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                   <Plus className="w-6 h-6 text-[#FA7811]" />
                   Blank document
                 </button>
-                {STARTER_TEMPLATES.slice(0, activeFolder === 'templates' ? 6 : 5).map((tpl) => (
+                {STARTER_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.id}
                     onClick={() => onCreateFromTemplate(tpl)}
@@ -480,23 +620,23 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
                 <h1 className="text-lg font-extrabold text-[#282C33]">{currentFolderTitle}</h1>
 
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   {activeFolder !== 'trash' && (
                     <button
-                      onClick={() => onCreateBlankBoard(
-                        activeFolder !== 'recent' && activeFolder !== 'my-documents' && activeFolder !== 'starred' && activeFolder !== 'shared' && activeFolder !== 'google-drive'
-                          ? activeFolder
-                          : null
-                      )}
-                      className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5"
+                      onClick={() => onCreateBlankBoard(activeCustomFolderId)}
+                      className="px-3 py-1.5 rounded-lg bg-[#282C33] text-white font-semibold hover:bg-[#1a1d22] flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Plus className="w-3.5 h-3.5 text-[#FA7811]" /> Blank document
                     </button>
                   )}
-                  {boards.length > 0 && onClearAllWorkspace && (
+                  {topDocuments.length > 0 && activeFolder !== 'trash' && onClearAllWorkspace && (
                     <button
-                      onClick={onClearAllWorkspace}
-                      className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 font-semibold hover:bg-red-100 flex items-center gap-1.5"
+                      onClick={() => {
+                        if (window.confirm('Clear all documents and folders from your workspace? This cannot be undone.')) {
+                          onClearAllWorkspace();
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 font-semibold hover:bg-red-100 flex items-center gap-1.5 whitespace-nowrap"
                       title="Clear all documents and folders"
                     >
                       <Trash2 className="w-3.5 h-3.5" /> Clear All
@@ -505,7 +645,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                   {activeFolder === 'google-drive' && onOpenDriveManager && (
                     <button
                       onClick={onOpenDriveManager}
-                      className="px-3 py-1.5 rounded-lg bg-[#2888FA] text-white font-semibold hover:bg-[#1071E5] flex items-center gap-1.5"
+                      className="px-3 py-1.5 rounded-lg bg-[#2888FA] text-white font-semibold hover:bg-[#1071E5] flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Cloud className="w-3.5 h-3.5" /> Manage Drive Folders
                     </button>
@@ -544,7 +684,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                   <p className="text-sm font-semibold text-[#4B5563]">No documents in {currentFolderTitle}</p>
                   {activeFolder !== 'trash' && (
                     <button
-                      onClick={() => onCreateBlankBoard()}
+                      onClick={() => onCreateBlankBoard(activeCustomFolderId)}
                       className="mt-3 px-4 py-2 rounded-lg bg-[#282C33] text-white text-xs font-semibold"
                     >
                       + Create Blank Document
@@ -563,8 +703,18 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                       >
                         {/* Live SVG Thumbnail */}
                         <div
+                          role={doc.trashed ? undefined : 'button'}
+                          tabIndex={doc.trashed ? undefined : 0}
                           onClick={() => !doc.trashed && onOpenBoard(doc.id)}
-                          className="h-40 rounded-t-xl bg-[#FAFBFC] border-b border-[#F2F3F5] p-3 relative overflow-hidden cursor-pointer"
+                          onKeyDown={(e) => {
+                            if (!doc.trashed && (e.key === 'Enter' || e.key === ' ')) {
+                              e.preventDefault();
+                              onOpenBoard(doc.id);
+                            }
+                          }}
+                          className={`h-40 rounded-t-xl bg-[#FAFBFC] border-b border-[#F2F3F5] p-3 relative overflow-hidden ${
+                            doc.trashed ? 'cursor-default' : 'cursor-pointer'
+                          }`}
                         >
                           <DocumentThumbnail nodes={docNodes} connectors={docConns} />
                           {!doc.trashed && (
@@ -574,26 +724,32 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                               </span>
                             </div>
                           )}
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onToggleStar(doc.id);
-                            }}
-                            className={`absolute top-2.5 right-2.5 p-1 rounded-full bg-white/90 shadow ${
-                              doc.starred ? 'text-[#FA7811]' : 'text-[#9CA3AF] opacity-0 group-hover:opacity-100'
-                            }`}
-                            title="Star document"
-                          >
-                            <Star className={`w-3.5 h-3.5 ${doc.starred ? 'fill-current' : ''}`} />
-                          </button>
+                          {!doc.trashed && (
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onToggleStar(doc.id);
+                              }}
+                              aria-label={doc.starred ? `Unstar ${doc.title}` : `Star ${doc.title}`}
+                              className={`absolute top-2.5 right-2.5 p-1 rounded-full bg-white/90 shadow ${
+                                doc.starred ? 'text-[#FA7811]' : 'text-[#9CA3AF] opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                              }`}
+                              title={doc.starred ? 'Unstar document' : 'Star document'}
+                            >
+                              <Star className={`w-3.5 h-3.5 ${doc.starred ? 'fill-current' : ''}`} />
+                            </button>
+                          )}
                         </div>
 
                         {/* Card Footer */}
                         <div className="p-3 flex items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1" onClick={() => !doc.trashed && onOpenBoard(doc.id)}>
+                          <div
+                            className={`min-w-0 flex-1 ${doc.trashed ? 'cursor-default' : 'cursor-pointer'}`}
+                            onClick={() => !doc.trashed && onOpenBoard(doc.id)}
+                          >
                             <div className="flex items-center gap-1.5">
                               <AtlasIconMark size={14} />
-                              <span className="font-bold text-xs text-[#282C33] truncate cursor-pointer">
+                              <span className="font-bold text-xs text-[#282C33] truncate">
                                 {doc.title}
                               </span>
                             </div>
@@ -607,9 +763,14 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                             </div>
                           </div>
 
-                          <div className="relative">
+                          <div className="relative" onPointerDown={(e) => e.stopPropagation()}>
                             <button
-                              onClick={() => setOpenMenuBoardId((cur) => (cur === doc.id ? null : doc.id))}
+                              onClick={() => {
+                                const next = openMenuBoardId === doc.id ? null : doc.id;
+                                closeAllMenus();
+                                setOpenMenuBoardId(next);
+                              }}
+                              aria-label={`Actions for ${doc.title}`}
                               className="p-1.5 rounded-lg hover:bg-[#F2F3F5] text-[#6B7280]"
                             >
                               <MoreHorizontal className="w-4 h-4" />
@@ -631,6 +792,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                                     <button
                                       onClick={() => {
                                         setOpenMenuBoardId(null);
+                                        setCopiedShareId(false);
                                         setShareModalBoard(doc);
                                       }}
                                       className="w-full px-3 py-1.5 hover:bg-[#FAFBFC] text-left flex items-center gap-1.5"
@@ -680,7 +842,9 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                                     <button
                                       onClick={() => {
                                         setOpenMenuBoardId(null);
-                                        onDeleteBoardForever(doc.id);
+                                        if (window.confirm(`Permanently delete "${doc.title}"? This cannot be undone.`)) {
+                                          onDeleteBoardForever(doc.id);
+                                        }
                                       }}
                                       className="w-full px-3 py-1.5 hover:bg-rose-50 text-rose-600 text-left"
                                     >
@@ -697,7 +861,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                   })}
                 </div>
               ) : (
-                <div className="rounded-xl border border-[#DFE3E8] bg-white overflow-hidden">
+                <div className="rounded-xl border border-[#DFE3E8] bg-white overflow-visible">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-[#FAFBFC] border-b border-[#DFE3E8] text-[#6B7280]">
                       <tr>
@@ -712,24 +876,72 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                         <tr
                           key={doc.id}
                           onClick={() => !doc.trashed && onOpenBoard(doc.id)}
-                          className="border-b border-[#F2F3F5] hover:bg-[#FAFBFC] cursor-pointer"
+                          className={`border-b border-[#F2F3F5] hover:bg-[#FAFBFC] ${doc.trashed ? 'cursor-default' : 'cursor-pointer'}`}
                         >
-                          <td className="px-4 py-3 font-semibold flex items-center gap-2">
-                            <AtlasIconMark size={15} />
-                            <span>{doc.title}</span>
+                          <td className="px-4 py-3 font-semibold">
+                            <div className="flex items-center gap-2">
+                              <AtlasIconMark size={15} />
+                              <span className="truncate">{doc.title}</span>
+                            </div>
                           </td>
                           <td className="px-4 py-3 font-mono text-[#6B7280]">{doc.joinCode || '-'}</td>
                           <td className="px-4 py-3 text-[#6B7280]">{new Date(doc.updatedAt).toLocaleString()}</td>
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                            <button onClick={() => onToggleStar(doc.id)} className="p-1 text-[#FA7811]">
-                              <Star className={`w-4 h-4 ${doc.starred ? 'fill-current' : 'text-[#9CA3AF]'}`} />
-                            </button>
-                            <button
-                              onClick={() => (doc.trashed ? onTrashBoard(doc.id, false) : onTrashBoard(doc.id, true))}
-                              className="p-1 ml-2 text-[#6B7280] hover:text-rose-600"
-                            >
-                              {doc.trashed ? <RotateCcw className="w-4 h-4" /> : <Trash2 className="w-4 h-4" />}
-                            </button>
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {!doc.trashed ? (
+                                <>
+                                  <button
+                                    onClick={() => onToggleStar(doc.id)}
+                                    aria-label={doc.starred ? `Unstar ${doc.title}` : `Star ${doc.title}`}
+                                    className="p-1 text-[#FA7811]"
+                                  >
+                                    <Star className={`w-4 h-4 ${doc.starred ? 'fill-current' : 'text-[#9CA3AF]'}`} />
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      setRenameTarget(doc);
+                                      setRenameText(doc.title);
+                                    }}
+                                    className="px-2 py-0.5 rounded hover:bg-[#F2F3F5] text-[#4B5563]"
+                                  >
+                                    Rename
+                                  </button>
+                                  <button
+                                    onClick={() => setMoveTarget(doc)}
+                                    className="px-2 py-0.5 rounded hover:bg-[#F2F3F5] text-[#4B5563]"
+                                  >
+                                    Move
+                                  </button>
+                                  <button
+                                    onClick={() => onTrashBoard(doc.id, true)}
+                                    aria-label={`Move ${doc.title} to Trash`}
+                                    className="p-1 text-[#6B7280] hover:text-rose-600"
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <button
+                                    onClick={() => onTrashBoard(doc.id, false)}
+                                    aria-label={`Restore ${doc.title}`}
+                                    className="px-2 py-1 rounded hover:bg-[#F2F3F5] text-[#282C33] inline-flex items-center gap-1"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" /> Restore
+                                  </button>
+                                  <button
+                                    onClick={() => {
+                                      if (window.confirm(`Permanently delete "${doc.title}"? This cannot be undone.`)) {
+                                        onDeleteBoardForever(doc.id);
+                                      }
+                                    }}
+                                    className="px-2 py-1 rounded hover:bg-rose-50 text-rose-600 font-semibold"
+                                  >
+                                    Delete Forever
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       ))}
@@ -752,13 +964,19 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
             </p>
             <div className="mt-4 p-3 rounded-lg bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
               <span className="font-mono font-bold text-lg tracking-wider text-[#282C33]">
-                {shareModalBoard.joinCode || '123-456'}
+                {shareModalBoard.joinCode || 'Pending'}
               </span>
               <button
-                onClick={() => void navigator.clipboard?.writeText(shareModalBoard.joinCode || '123-456')}
-                className="px-3 py-1 rounded bg-[#282C33] text-white text-xs font-semibold"
+                disabled={!shareModalBoard.joinCode}
+                onClick={() => {
+                  if (shareModalBoard.joinCode) {
+                    void navigator.clipboard?.writeText(shareModalBoard.joinCode);
+                    setCopiedShareId(true);
+                  }
+                }}
+                className="px-3 py-1 rounded bg-[#282C33] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-40"
               >
-                Copy ID
+                {copiedShareId ? <><Check className="w-3.5 h-3.5 text-emerald-400" /> Copied</> : 'Copy ID'}
               </button>
             </div>
             <div className="mt-4 flex justify-end">
@@ -772,7 +990,13 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
 
       {/* New Folder Modal */}
       {newFolderModal && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setNewFolderModal(false)}>
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => {
+            setNewFolderModal(false);
+            setNewFolderName('');
+          }}
+        >
           <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-xs w-full p-5 shadow-2xl">
             <h3 className="font-bold text-sm mb-3">Create New Folder</h3>
             <input
@@ -790,10 +1014,17 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
               className="w-full rounded border border-[#CED4DB] px-3 py-2 text-xs outline-none focus:border-[#282C33]"
             />
             <div className="mt-4 flex justify-end gap-2">
-              <button onClick={() => setNewFolderModal(false)} className="px-3 py-1.5 rounded border border-[#CED4DB] text-xs">
+              <button
+                onClick={() => {
+                  setNewFolderModal(false);
+                  setNewFolderName('');
+                }}
+                className="px-3 py-1.5 rounded border border-[#CED4DB] text-xs"
+              >
                 Cancel
               </button>
               <button
+                disabled={!newFolderName.trim()}
                 onClick={() => {
                   if (newFolderName.trim()) {
                     onCreateFolder(newFolderName.trim());
@@ -801,7 +1032,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     setNewFolderModal(false);
                   }
                 }}
-                className="px-3 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold"
+                className="px-3 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold disabled:opacity-40"
               >
                 Create
               </button>
@@ -830,13 +1061,14 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
             <div className="mt-4 flex justify-end gap-2">
               <button onClick={() => setRenameTarget(null)} className="px-3 py-1.5 rounded border border-[#CED4DB] text-xs">Cancel</button>
               <button
+                disabled={!renameText.trim()}
                 onClick={() => {
                   if (renameText.trim()) {
                     onRenameBoard(renameTarget.id, renameText.trim());
                     setRenameTarget(null);
                   }
                 }}
-                className="px-3 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold"
+                className="px-3 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold disabled:opacity-40"
               >
                 Save
               </button>
@@ -849,13 +1081,15 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
       {moveTarget && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setMoveTarget(null)}>
           <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-xs w-full p-5 shadow-2xl flex flex-col gap-2">
-            <h3 className="font-bold text-sm">Move &ldquo;{moveTarget.title}&rdquo;</h3>
+            <h3 className="font-bold text-sm truncate">Move &ldquo;{moveTarget.title}&rdquo;</h3>
             <button
               onClick={() => {
                 onMoveBoardToFolder(moveTarget.id, null);
                 setMoveTarget(null);
               }}
-              className="px-3 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] text-left text-xs font-medium"
+              className={`px-3 py-2 rounded-lg border text-left text-xs font-medium ${
+                !moveTarget.folderId ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+              }`}
             >
               My Documents (Root)
             </button>
@@ -868,12 +1102,39 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     onMoveBoardToFolder(moveTarget.id, f.id);
                     setMoveTarget(null);
                   }}
-                  className="px-3 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] text-left text-xs font-medium flex items-center gap-2"
+                  className={`px-3 py-2 rounded-lg border text-left text-xs font-medium flex items-center gap-2 ${
+                    moveTarget.folderId === f.id ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
+                  }`}
                 >
                   <FolderIcon className="w-3.5 h-3.5" style={{ color: f.colorHex }} />
-                  {f.name}
+                  <span className="truncate">{f.name}</span>
                 </button>
               ))}
+            <div className="pt-2 flex justify-end">
+              <button onClick={() => setMoveTarget(null)} className="px-3 py-1.5 rounded border border-[#CED4DB] text-xs">
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Home Help Modal */}
+      {showHomeHelp && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShowHomeHelp(false)}>
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-md w-full p-5 shadow-2xl space-y-3 text-xs">
+            <h3 className="font-bold text-base text-[#282C33]">AtlasBoard Quick Guide</h3>
+            <ul className="space-y-1.5 text-[#4B5563]">
+              <li>• Click <strong>+ New</strong> or <strong>+ Blank document</strong> to start diagramming.</li>
+              <li>• Left-click drag selects items; Right-click drag moves the canvas.</li>
+              <li>• Hover any shape to drag connection arrows from its 4 blue ports.</li>
+              <li>• Connect Google Drive in the sidebar footer to auto-sync boards &amp; folders.</li>
+            </ul>
+            <div className="flex justify-end pt-1">
+              <button onClick={() => setShowHomeHelp(false)} className="px-4 py-1.5 rounded bg-[#282C33] text-white font-semibold">
+                Got it
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -892,12 +1153,16 @@ const DocumentThumbnail: React.FC<{ nodes: CanvasNode[]; connectors: BoardConnec
       </div>
     );
   }
-  const minX = Math.min(...nodes.map((n) => n.x)) - 20;
-  const minY = Math.min(...nodes.map((n) => n.y)) - 20;
-  const maxX = Math.max(...nodes.map((n) => n.x + n.width)) + 20;
-  const maxY = Math.max(...nodes.map((n) => n.y + n.height)) + 20;
-  const w = Math.max(200, maxX - minX);
-  const h = Math.max(140, maxY - minY);
+  const rawMinX = Math.min(...nodes.map((n) => n.x)) - 20;
+  const rawMinY = Math.min(...nodes.map((n) => n.y)) - 20;
+  const rawMaxX = Math.max(...nodes.map((n) => n.x + n.width)) + 20;
+  const rawMaxY = Math.max(...nodes.map((n) => n.y + n.height)) + 20;
+  const rawW = rawMaxX - rawMinX;
+  const rawH = rawMaxY - rawMinY;
+  const w = Math.max(200, rawW);
+  const h = Math.max(140, rawH);
+  const minX = rawMinX - (w - rawW) / 2;
+  const minY = rawMinY - (h - rawH) / 2;
   const byId = new Map(nodes.map((n) => [n.id, n]));
 
   return (
@@ -914,7 +1179,8 @@ const DocumentThumbnail: React.FC<{ nodes: CanvasNode[]; connectors: BoardConnec
             x2={b.x + b.width / 2}
             y2={b.y + b.height / 2}
             stroke={c.colorHex}
-            strokeWidth={6}
+            strokeWidth={1.5}
+            vectorEffect="non-scaling-stroke"
           />
         );
       })}
@@ -925,10 +1191,11 @@ const DocumentThumbnail: React.FC<{ nodes: CanvasNode[]; connectors: BoardConnec
           y={n.y}
           width={n.width}
           height={n.height}
-          rx={14}
+          rx={8}
           fill="#FFFFFF"
           stroke={n.colorHex}
-          strokeWidth={8}
+          strokeWidth={1.75}
+          vectorEffect="non-scaling-stroke"
         />
       ))}
     </svg>

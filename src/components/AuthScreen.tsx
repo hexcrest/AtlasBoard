@@ -155,6 +155,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {savedGoogleUsers.map((u) => (
                 <button
                   key={u.id}
+                  disabled={busy}
                   onClick={() => {
                     if (hasGoogleClientId()) {
                       void handleRealGooglePopup('select_account');
@@ -162,7 +163,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                       void signInGuestWorkspace(u.email, u.name);
                     }
                   }}
-                  className="w-full p-2.5 rounded-lg border border-[#DFE3E8] hover:border-[#FA7811] bg-[#FAFBFC] flex items-center gap-3 text-left"
+                  className="w-full p-2.5 rounded-lg border border-[#DFE3E8] hover:border-[#FA7811] bg-[#FAFBFC] flex items-center gap-3 text-left disabled:opacity-50"
                 >
                   {u.picture ? (
                     <img src={u.picture} alt={u.name} className="w-8 h-8 rounded-full object-cover shrink-0" />
@@ -209,14 +210,37 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl">
             <div className="flex items-center justify-between mb-3">
               <h3 className="font-bold text-base text-[#282C33]">Enter Join ID</h3>
-              <button onClick={() => setShowJoinModal(false)}><X className="w-4 h-4 text-[#6B7280]" /></button>
+              <button onClick={() => setShowJoinModal(false)} aria-label="Close Join ID Modal"><X className="w-4 h-4 text-[#6B7280]" /></button>
             </div>
             <p className="text-xs text-[#4B5563] mb-3">
               Enter a 6-digit diagram Join ID (e.g., <code className="font-mono">123-456</code>) shared from an AtlasBoard document.
             </p>
             <input
+              autoFocus
               value={joinCode}
-              onChange={(e) => setJoinCode(e.target.value)}
+              onChange={(e) => {
+                setJoinCode(e.target.value);
+                if (joinError) setJoinError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setShowJoinModal(false);
+                } else if (e.key === 'Enter' && joinCode.trim() && !busy) {
+                  e.preventDefault();
+                  void (async () => {
+                    setBusy(true);
+                    try {
+                      const ok = await onJoinCodeSubmit(joinCode.trim());
+                      if (!ok) setJoinError('No shared document found with that Join ID.');
+                    } catch {
+                      setJoinError('Could not look up that Join ID.');
+                    } finally {
+                      setBusy(false);
+                    }
+                  })();
+                }
+              }}
               placeholder="123-456"
               className="w-full rounded border border-[#CED4DB] px-3 py-2 text-sm text-[#282C33] outline-none focus:border-[#282C33]"
             />
@@ -229,13 +253,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Cancel
               </button>
               <button
+                disabled={!joinCode.trim() || busy}
                 onClick={async () => {
-                  const ok = await onJoinCodeSubmit(joinCode.trim());
-                  if (!ok) setJoinError('No shared document found with that Join ID.');
+                  if (!joinCode.trim()) return;
+                  setBusy(true);
+                  try {
+                    const ok = await onJoinCodeSubmit(joinCode.trim());
+                    if (!ok) setJoinError('No shared document found with that Join ID.');
+                  } catch {
+                    setJoinError('Could not look up that Join ID.');
+                  } finally {
+                    setBusy(false);
+                  }
                 }}
-                className="px-4 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold"
+                className="px-4 py-1.5 rounded bg-[#282C33] text-white text-xs font-semibold disabled:opacity-50"
               >
-                Join Document
+                {busy ? 'Joining...' : 'Join Document'}
               </button>
             </div>
           </div>

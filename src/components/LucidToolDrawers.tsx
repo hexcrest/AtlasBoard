@@ -63,7 +63,7 @@ export const LucidSelectMenu: React.FC<{
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute left-12 top-0 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
+      className="absolute left-12 top-0 z-[70] w-60 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
     >
       {items.map((it) => {
         const active = toolMode === it.mode;
@@ -78,11 +78,11 @@ export const LucidSelectMenu: React.FC<{
               active ? 'bg-[#F2F3F5] font-semibold text-[#18191D]' : 'hover:bg-[#FAFBFC]'
             }`}
           >
-            <span className="flex items-center gap-2.5 text-[#374151]">
+            <span className="flex items-center gap-2.5 text-[#374151] whitespace-nowrap">
               {it.icon}
               <span>{it.label}</span>
             </span>
-            <kbd className="px-1.5 py-0.5 rounded bg-[#F2F3F5] border border-[#E5E7EB] text-[10px] font-mono text-[#6B7280]">
+            <kbd className="px-1.5 py-0.5 rounded bg-[#F2F3F5] border border-[#E5E7EB] text-[10px] font-mono text-[#6B7280] whitespace-nowrap shrink-0">
               {it.shortcut}
             </kbd>
           </button>
@@ -145,7 +145,7 @@ export const LucidStickyDrawer: React.FC<{
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute left-12 -top-16 z-50 w-[290px] rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3.5"
+      className="absolute left-12 top-0 z-[70] w-[290px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3.5"
     >
       {/* 4 Curved Sticky Fans */}
       <div className="space-y-3 py-1">
@@ -155,20 +155,25 @@ export const LucidStickyDrawer: React.FC<{
               const norm = (idx - 4) / 4; // -1 .. +1
               const arcY = norm * norm * 8;
               const angle = norm * 10;
+              const isSelected = selectedHex.toLowerCase() === hex.toLowerCase();
               return (
-                <ToolTooltip key={`${rIdx}-${idx}`} label="Click board to place sticky" shortcut={rIdx === 1 && idx === 7 ? 'N' : undefined}>
+                <ToolTooltip key={`${rIdx}-${idx}`} label={quickText.trim() ? 'Pick sticky color' : 'Click board to place sticky'} shortcut={rIdx === 1 && idx === 7 ? 'N' : undefined}>
                   <button
                     onClick={() => {
                       setSelectedHex(hex);
-                      onArmSticky(hex);
-                      onClose();
+                      if (!quickText.trim()) {
+                        onArmSticky(hex);
+                        onClose();
+                      }
                     }}
                     style={{
                       backgroundColor: hex,
                       transform: `translateY(${arcY}px) rotate(${angle}deg)`,
                       marginLeft: idx === 0 ? 0 : '-6px',
                     }}
-                    className="w-7 h-7 rounded-[2px] border border-black/15 shadow-[0_2px_6px_rgba(15,23,42,0.2)] hover:scale-125 hover:z-20 transition-transform relative"
+                    className={`w-7 h-7 rounded-[2px] border shadow-[0_2px_6px_rgba(15,23,42,0.2)] hover:scale-125 hover:z-20 transition-transform relative ${
+                      isSelected ? 'border-[#2888FA] ring-2 ring-[#2888FA]' : 'border-black/15'
+                    }`}
                     aria-label={`Sticky Note ${hex}`}
                   />
                 </ToolTooltip>
@@ -194,12 +199,23 @@ export const LucidStickyDrawer: React.FC<{
               handleSubmitText();
             }
           }}
-          placeholder="Type and press enter to add sticky"
+          placeholder="Type sticky text & press Enter..."
           className="w-full border-b border-[#9CA3AF] focus:border-[#2888FA] bg-transparent py-1 text-xs outline-none resize-none placeholder:text-[#6B7280]"
         />
-        <p className="mt-1.5 text-[11px] text-[#6B7280] leading-snug">
-          Paste lists or paragraphs to batch-create
-        </p>
+        <div className="mt-1.5 flex items-center justify-between gap-2">
+          <p className="text-[11px] text-[#6B7280] leading-snug">
+            Paste lines to batch-place
+          </p>
+          {quickText.trim() && (
+            <button
+              type="button"
+              onClick={handleSubmitText}
+              className="px-2.5 py-1 rounded bg-[#282C33] text-white text-[11px] font-semibold hover:bg-[#111318] shrink-0"
+            >
+              Add ({quickText.split(/\r?\n/).filter((l) => l.trim()).length})
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Footer: Sticky note bank */}
@@ -473,7 +489,7 @@ export const LucidLineMenu: React.FC<{
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute left-12 top-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
+      className="absolute left-12 top-0 z-[70] w-52 max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
     >
       {lineItems.map((it) => (
         <button
@@ -549,7 +565,7 @@ export const LucidFrameMenu: React.FC<{
 }> = ({ onArmContainer, onClose }) => (
   <div
     onPointerDown={(e) => e.stopPropagation()}
-    className="absolute left-12 -top-24 z-50 w-56 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
+    className="absolute left-12 top-0 z-[70] w-56 max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
   >
     {LUCID_CONTAINER_ITEMS.map((item) => (
       <button
@@ -693,7 +709,7 @@ export const LucidImageToolsDrawer: React.FC<{
     >
       {/* Top Bar */}
       <div className="px-3.5 py-3 border-b border-[#F2F3F5] flex items-center gap-2.5">
-        <ToolTooltip label="Close Image tools" shortcut="Esc" align="start">
+        <ToolTooltip label="Close Image tools" shortcut="Esc" position="bottom" align="start">
           <button onClick={onClose} className="p-1 rounded hover:bg-[#F2F3F5]" aria-label="Back">
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -744,7 +760,7 @@ export const LucidImageToolsDrawer: React.FC<{
 
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3 space-y-3">
-        {tab === 'CARDS' || tab === 'STOCK' ? (
+        {tab === 'CARDS' && !query.trim() ? (
           <div className="space-y-1.5 text-xs">
             <button
               onClick={() => {
@@ -841,14 +857,13 @@ export const LucidImageToolsDrawer: React.FC<{
                   className="rounded-xl border border-[#E5E7EB] hover:border-[#2888FA] bg-[#FAFBFC] p-2 flex flex-col items-center gap-1.5 text-center transition-colors"
                 >
                   <img src={dataUri} alt={asset.label} className="w-full h-16 object-contain" />
-                  <span className="text-[10.5px] font-medium text-[#374151] line-clamp-1">{asset.label}</span>
+                  <span className="text-[10.5px] font-medium text-[#374151] leading-tight line-clamp-2">{asset.label}</span>
                 </button>
               );
             })}
           </div>
         ) : (
-          tab !== 'CARDS' &&
-          tab !== 'STOCK' && (
+          (query.trim().length > 0 || tab !== 'CARDS') && (
             <div className="py-10 text-center space-y-2 text-[#6B7280]">
               <Search className="w-8 h-8 mx-auto opacity-40" />
               <p className="text-xs px-4">
@@ -897,7 +912,7 @@ export const LucidPenDrawer: React.FC<{
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="absolute left-12 -top-24 z-50 w-[212px] rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3 space-y-2.5"
+      className="absolute left-12 top-0 z-[70] w-[212px] max-h-[calc(100vh-84px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-3 space-y-2.5"
     >
       {/* Stroke Thickness Dots */}
       <div className="flex items-center justify-between px-1">
@@ -908,6 +923,7 @@ export const LucidPenDrawer: React.FC<{
             <ToolTooltip key={w} label={`${w}px Stroke`}>
               <button
                 onClick={() => onChangeWidth(w)}
+                aria-label={`${w}px stroke`}
                 className={`w-7 h-7 rounded-full flex items-center justify-center ${
                   active ? 'ring-2 ring-[#2888FA]' : 'hover:bg-[#F2F3F5]'
                 }`}
@@ -923,22 +939,28 @@ export const LucidPenDrawer: React.FC<{
       </div>
 
       {/* 5 x 10 Full Color Spectrum Matrix */}
-      <div className="grid grid-cols-5 border border-[#E5E7EB] rounded overflow-hidden">
+      <div className="grid grid-cols-5 border border-[#E5E7EB] rounded p-0.5 gap-px bg-[#E5E7EB]">
         {LUCID_PEN_SPECTRUM.flatMap((row, rIdx) =>
-          row.map((hex, cIdx) => (
-            <button
-              key={`${rIdx}-${cIdx}`}
-              onClick={() => {
-                onChangeColor(hex);
-                if (toolMode !== 'HIGHLIGHTER') onSelectMode('PEN');
-              }}
-              style={{ backgroundColor: hex }}
-              className={`h-5 w-full transition-transform hover:scale-110 ${
-                penColor.toLowerCase() === hex.toLowerCase() ? 'ring-2 ring-inset ring-white' : ''
-              }`}
-              aria-label={`Color ${hex}`}
-            />
-          )),
+          row.map((hex, cIdx) => {
+            const isLightSwatch = ['#FFFFFF', '#F9FAFB', '#E5E7EB', '#FCF29C', '#E0F2FE', '#DCFCE7', '#FEF08A', '#FDE68A'].includes(hex.toUpperCase());
+            const isSelected = penColor.toLowerCase() === hex.toLowerCase();
+            return (
+              <button
+                key={`${rIdx}-${cIdx}`}
+                onClick={() => {
+                  onChangeColor(hex);
+                  if (toolMode !== 'HIGHLIGHTER') onSelectMode('PEN');
+                }}
+                style={{ backgroundColor: hex }}
+                className={`h-5 w-full transition-transform hover:scale-110 hover:z-10 ${
+                  isSelected
+                    ? `ring-2 ring-inset ${isLightSwatch ? 'ring-[#282C33]' : 'ring-white'} z-10`
+                    : ''
+                }`}
+                aria-label={`Color ${hex}`}
+              />
+            );
+          }),
         )}
       </div>
 
@@ -996,7 +1018,7 @@ export const LucidPenDrawer: React.FC<{
           </button>
         </ToolTooltip>
         <div className="relative">
-          <ToolTooltip label="Eraser" shortcut="E">
+          <ToolTooltip label="Eraser" shortcut="E" disabled={showClearMenu}>
             <button
               onClick={() => {
                 onSelectMode('ERASER');
@@ -1018,7 +1040,7 @@ export const LucidPenDrawer: React.FC<{
                 setShowClearMenu(false);
                 onClose();
               }}
-              className="absolute bottom-10 right-0 z-50 whitespace-nowrap px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 shadow-xl text-xs font-semibold hover:bg-rose-50"
+              className="absolute bottom-10 right-0 z-[80] whitespace-nowrap px-3 py-1.5 rounded-lg bg-white border border-rose-200 text-rose-600 shadow-xl text-xs font-semibold hover:bg-rose-50"
             >
               Clear All Ink
             </button>

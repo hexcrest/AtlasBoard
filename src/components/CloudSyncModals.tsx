@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
@@ -241,35 +241,55 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
   onSaveToDrive,
   onClose,
 }) => {
+  const [busy, setBusy] = useState(false);
   const shareUrl =
     typeof window !== 'undefined' ? `${window.location.origin}/#/document/${board.id}?share=1` : '';
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
       <div onClick={(e) => e.stopPropagation()} className="bg-white text-[#282C33] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-        <div className="flex justify-between items-center">
-          <div className="flex items-center gap-2">
-            <Share2 className="w-4 h-4 text-[#FA7811]" />
+        <div className="flex justify-between items-center gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
+            <Share2 className="w-4 h-4 text-[#FA7811] shrink-0" />
             <h3 className="font-bold text-base truncate">Share &ldquo;{board.title}&rdquo;</h3>
           </div>
-          <button onClick={onClose} className="p-1 rounded hover:bg-[#F2F3F5]">
+          <button onClick={onClose} aria-label="Close Share Modal" className="p-1 rounded hover:bg-[#F2F3F5] shrink-0">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="rounded-xl bg-[#FAFBFC] border border-[#DFE3E8] p-3.5 flex items-center justify-between text-xs">
-          <div className="flex items-center gap-2">
-            <Users className="w-4 h-4 text-[#2888FA]" />
-            <div>
+        <div className="rounded-xl bg-[#FAFBFC] border border-[#DFE3E8] p-3.5 flex items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 min-w-0">
+            <Users className="w-4 h-4 text-[#2888FA] shrink-0" />
+            <div className="min-w-0">
               <div className="font-bold">Live Collaboration ({peerCount} active)</div>
-              <div className="text-[11px] text-[#6B7280]">
-                {cloudSynced ? 'Published to Supabase Cloud' : isSupabaseConfigured() ? 'Enable sharing to sync online' : 'Live across browser tabs (add Supabase for cross-device)'}
+              <div className="text-[11px] text-[#6B7280] truncate">
+                {cloudSynced ? 'Published to Cloud' : isSupabaseConfigured() ? 'Enable Live sharing to sync online' : 'Live across open browser tabs'}
               </div>
             </div>
           </div>
           <button
-            onClick={() => void onToggleShared(!board.shared)}
-            className={`px-3 py-1 rounded-full text-xs font-bold ${
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onToggleShared(!board.shared);
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 disabled:opacity-50 ${
               board.shared ? 'bg-emerald-500 text-white' : 'bg-[#282C33] text-white'
             }`}
           >
@@ -283,7 +303,7 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
             <input
               readOnly
               value={shareUrl}
-              className="flex-1 rounded-lg border border-[#CED4DB] bg-[#FAFBFC] px-2.5 py-1.5 text-xs font-mono text-[#282C33]"
+              className="flex-1 min-w-0 rounded-lg border border-[#CED4DB] bg-[#FAFBFC] px-2.5 py-1.5 text-xs font-mono text-[#282C33]"
             />
             <button
               onClick={onCopyLink}
@@ -297,24 +317,33 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
         <div className="space-y-2">
           <label className="text-xs font-semibold text-[#4B5563]">6-Digit Join ID</label>
           <div className="p-3 rounded-xl bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
-            <span className="font-mono font-bold text-lg tracking-wider">{board.joinCode || '123-456'}</span>
+            <span className="font-mono font-bold text-lg tracking-wider">{board.joinCode || 'Pending'}</span>
             <button
+              disabled={!board.joinCode}
               onClick={onCopyJoinCode}
-              className="px-3 py-1 rounded-lg bg-[#282C33] text-white text-xs font-semibold flex items-center gap-1"
+              className="px-3 py-1 rounded-lg bg-[#282C33] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-40"
             >
               <Copy className="w-3.5 h-3.5" /> Copy ID
             </button>
           </div>
         </div>
 
-        <div className="pt-2 border-t border-[#F2F3F5] flex items-center justify-between text-xs">
+        <div className="pt-2 border-t border-[#F2F3F5] flex items-center justify-between gap-2 text-xs">
           <span className="text-[#6B7280] flex items-center gap-1.5">
-            <Cloud className="w-3.5 h-3.5 text-[#2888FA]" />
+            <Cloud className="w-3.5 h-3.5 text-[#2888FA] shrink-0" />
             {driveConnected ? 'Google Drive connected' : 'Connect Google Drive to backup'}
           </span>
           <button
-            onClick={() => void onSaveToDrive()}
-            className="px-3 py-1.5 rounded-lg border border-[#CED4DB] hover:bg-[#FAFBFC] font-semibold text-[#282C33]"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onSaveToDrive();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="px-3 py-1.5 rounded-lg border border-[#CED4DB] hover:bg-[#FAFBFC] font-semibold text-[#282C33] shrink-0 disabled:opacity-50"
           >
             Save to Drive Folder
           </button>

@@ -45,8 +45,36 @@ import {
 import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
 import { computeConnectorPath, portWorldPosition } from '../utils/transformEngine';
 import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
-import { NodeCard } from './NodeCard';
+import { NodeCard, ResizeCorner } from './NodeCard';
 import { ToolTooltip } from './ToolTooltip';
+
+const pointInPolygon = (px: number, py: number, poly: StrokePoint[]): boolean => {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i].x;
+    const yi = poly[i].y;
+    const xj = poly[j].x;
+    const yj = poly[j].y;
+    const intersect = yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi || 1e-9) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+};
+
+const nodeIntersectsLasso = (n: CanvasNode, poly: StrokePoint[]): boolean => {
+  if (poly.length < 3) return false;
+  const cx = n.x + n.width / 2;
+  const cy = n.y + n.height / 2;
+  const pts: [number, number][] = [
+    [cx, cy],
+    [n.x, n.y],
+    [n.x + n.width, n.y],
+    [n.x, n.y + n.height],
+    [n.x + n.width, n.y + n.height],
+  ];
+  if (pts.some(([px, py]) => pointInPolygon(px, py, poly))) return true;
+  return poly.some((pt) => pt.x >= n.x && pt.x <= n.x + n.width && pt.y >= n.y && pt.y <= n.y + n.height);
+};
 
 interface InfiniteCanvasProps {
   nodes: CanvasNode[];
@@ -209,8 +237,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [draftCommentPos, setDraftCommentPos] = useState<{ x: number; y: number } | null>(null);
   const [draftCommentText, setDraftCommentText] = useState('');
   const [replyText, setReplyText] = useState('');
+  const [editingConnLabel, setEditingConnLabel] = useState<string | null>(null);
+  const [connLabelDraft, setConnLabelDraft] = useState('');
   const lastCursorSentRef = useRef(0);
   const rafMoveRef = useRef<number | null>(null);
+  const wheelCommitTimerRef = useRef<number | null>(null);
+  const liveNodesRef = useRef<CanvasNode[]>(nodes);
+  liveNodesRef.current = nodes;
+  const activeStrokeRef = useRef<StrokePoint[]>([]);
+  const freehandLassoRef = useRef<StrokePoint[]>([]);
+  const boxRectRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const snappedAxisRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
+  const erasedIdsRef = useRef<Set<string>>(new Set());
   const [pendingConn, setPendingConn] = useState<{
     fromId: string;
     fromPort: PortSide;
@@ -274,8 +312,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     return () => {
       ro.disconnect();
       if (rafMoveRef.current !== null) cancelAnimationFrame(rafMoveRef.current);
+      if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    setEditingConnLabel(null);
+    setConnLabelDraft('');
+  }, [selectedConnectorId]);
 
   useEffect(() => {
     if (toolMode !== 'COMMENT') {
@@ -291,6 +335,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     startPan: { x: number; y: number };
     fromRightClick?: boolean;
     targetNodeId?: string;
+    resizeCorner?: ResizeCorner;
+    rotateStartAngle?: number;
+    rotateOrigDeg?: number;
+    additiveSelect?: boolean;
     nodeOrigins?: Map<string, { x: number; y: number; w: number; h: number }>;
     expandAxis?: 'X' | 'Y';
     expandStartWorld?: { x: number; y: number };
@@ -347,19 +395,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   );
 
   const visibleConnectors = useMemo(
-    () =>
-      connectors.filter((c) => {
+    () => {
+      const cPad = Math.max(180, 120 / Math.max(0.15, zoom));
+      return connectors.filter((c) => {
         if (selectedConnectorId === c.id) return true;
         const f = nodesMap.get(c.fromNodeId);
         const t = nodesMap.get(c.toNodeId);
         if (!f || !t) return false;
-        const minX = Math.min(f.x, t.x);
-        const maxX = Math.max(f.x + f.width, t.x + t.width);
-        const minY = Math.min(f.y, t.y);
-        const maxY = Math.max(f.y + f.height, t.y + t.height);
+        const minX = Math.min(f.x, t.x) - cPad;
+        const maxX = Math.max(f.x + f.width, t.x + t.width) + cPad;
+        const minY = Math.min(f.y, t.y) - cPad;
+        const maxY = Math.max(f.y + f.height, t.y + t.height) + cPad;
         return maxX >= viewBounds.minX && minX <= viewBounds.maxX && maxY >= viewBounds.minY && minY <= viewBounds.maxY;
-      }),
-    [connectors, selectedConnectorId, nodesMap, viewBounds],
+      });
+    },
+    [connectors, selectedConnectorId, nodesMap, viewBounds, zoom],
   );
 
   const visibleStrokes = useMemo(
@@ -383,6 +433,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     const wx = (lx - pan.x) / zoom;
     const wy = (ly - pan.y) / zoom;
     onChangePanZoom({ x: lx - wx * newZoom, y: ly - wy * newZoom }, newZoom);
+    if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
+    wheelCommitTimerRef.current = window.setTimeout(() => {
+      wheelCommitTimerRef.current = null;
+      onCommitViewport();
+    }, 250);
   };
 
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
@@ -434,13 +489,23 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
     if (toolMode === 'FREEHAND_SELECT') {
-      interactionRef.current = { type: 'FREEHAND_SELECT', startX: world.x, startY: world.y, startPan: pan };
-      setFreehandLasso([{ x: world.x, y: world.y }]);
+      const startPt = [{ x: world.x, y: world.y }];
+      interactionRef.current = {
+        type: 'FREEHAND_SELECT',
+        startX: world.x,
+        startY: world.y,
+        startPan: pan,
+        additiveSelect: e.shiftKey || e.ctrlKey || e.metaKey,
+      };
+      freehandLassoRef.current = startPt;
+      setFreehandLasso(startPt);
       return;
     }
     if (toolMode === 'EXPAND') {
       const origins = new Map<string, { x: number; y: number; w: number; h: number }>();
-      for (const n of nodes) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
+      for (const n of nodes) {
+        if (!n.locked) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
+      }
       interactionRef.current = {
         type: 'EXPAND',
         startX: e.clientX,
@@ -453,13 +518,23 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
     if (toolMode === 'BOX_SELECT') {
-      interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
-      setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+      const rect0 = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
+      interactionRef.current = {
+        type: 'BOX_SELECT',
+        startX: world.x,
+        startY: world.y,
+        startPan: pan,
+        additiveSelect: e.shiftKey || e.ctrlKey || e.metaKey,
+      };
+      boxRectRef.current = rect0;
+      setBoxRect(rect0);
       return;
     }
     if (toolMode === 'PEN' || toolMode === 'HIGHLIGHTER') {
+      const pts0 = [{ x: world.x, y: world.y }];
       interactionRef.current = { type: 'STROKE', startX: world.x, startY: world.y, startPan: pan };
-      setActiveStroke([{ x: world.x, y: world.y }]);
+      activeStrokeRef.current = pts0;
+      setActiveStroke(pts0);
       return;
     }
     if (toolMode === 'LASER') {
@@ -471,6 +546,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
     if (toolMode === 'ERASER') {
+      erasedIdsRef.current.clear();
       interactionRef.current = { type: 'STROKE', startX: world.x, startY: world.y, startPan: pan };
       return;
     }
@@ -506,8 +582,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     // Left Click on empty canvas performs Select / Marquee Box Select; clicking without dragging clears selection
-    interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
-    setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
+    const rect0 = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
+    interactionRef.current = {
+      type: 'BOX_SELECT',
+      startX: world.x,
+      startY: world.y,
+      startPan: pan,
+      additiveSelect: e.shiftKey || e.ctrlKey || e.metaKey,
+    };
+    boxRectRef.current = rect0;
+    setBoxRect(rect0);
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
@@ -554,12 +638,16 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       const world = screenToWorld(clientX, clientY);
 
       if (st.type === 'BOX_SELECT') {
-        setBoxRect({ x1: st.startX, y1: st.startY, x2: world.x, y2: world.y });
+        const nextBox = { x1: st.startX, y1: st.startY, x2: world.x, y2: world.y };
+        boxRectRef.current = nextBox;
+        setBoxRect(nextBox);
         return;
       }
 
       if (st.type === 'FREEHAND_SELECT') {
-        setFreehandLasso((prev) => [...prev, { x: world.x, y: world.y }]);
+        const nextLasso = [...freehandLassoRef.current, { x: world.x, y: world.y }];
+        freehandLassoRef.current = nextLasso;
+        setFreehandLasso(nextLasso);
         return;
       }
 
@@ -572,15 +660,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         }
         const axis = Math.abs(dxWorld) >= Math.abs(dyWorld) ? 'X' : 'Y';
         const anchor = st.expandStartWorld;
-        onMoveNodes((prev) =>
-          prev.map((n) => {
+        onMoveNodes((prev) => {
+          const next = prev.map((n) => {
+            if (n.locked) return n;
             const orig = st.nodeOrigins!.get(n.id);
             if (!orig) return n;
             if (axis === 'X' && orig.x >= anchor.x) return { ...n, x: orig.x + dxWorld };
             if (axis === 'Y' && orig.y >= anchor.y) return { ...n, y: orig.y + dyWorld };
-            return orig ? { ...n, x: orig.x, y: orig.y } : n;
-          }),
-        );
+            return { ...n, x: orig.x, y: orig.y };
+          });
+          liveNodesRef.current = next;
+          return next;
+        });
         return;
       }
 
@@ -592,15 +683,19 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           onCursorMove?.(world, nextTrail);
         } else if (toolMode === 'ERASER') {
           if (onDeleteStroke) {
+            const tol = Math.max(12, 18 / zoom);
             for (const s of strokes) {
-              if (s.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) < 18 / zoom)) {
+              if (erasedIdsRef.current.has(s.id)) continue;
+              if (s.points.some((p) => Math.hypot(p.x - world.x, p.y - world.y) < tol)) {
+                erasedIdsRef.current.add(s.id);
                 onDeleteStroke(s.id);
-                break;
               }
             }
           }
         } else {
-          setActiveStroke((prev) => [...prev, { x: world.x, y: world.y }]);
+          const nextPts = [...activeStrokeRef.current, { x: world.x, y: world.y }];
+          activeStrokeRef.current = nextPts;
+          setActiveStroke(nextPts);
         }
         return;
       }
@@ -631,6 +726,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
         let adjDx = dxWorld;
         let adjDy = dyWorld;
+        let snappedX = false;
+        let snappedY = false;
         const nextGuides: AlignmentGuide[] = [];
 
         if (st.nodeOrigins.size === 1) {
@@ -643,30 +740,38 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             if (o.id === movingId) continue;
             const oCx = o.x + o.width / 2;
             const oCy = o.y + o.height / 2;
-            if (Math.abs(mLeft - o.x) < 8) {
+            if (!snappedX && Math.abs(mLeft - o.x) < 8) {
               adjDx = o.x - orig.x;
+              snappedX = true;
               nextGuides.push({ isVertical: true, position: o.x });
-            } else if (Math.abs(mCx - oCx) < 8) {
+            } else if (!snappedX && Math.abs(mCx - oCx) < 8) {
               adjDx = oCx - (orig.x + orig.w / 2);
+              snappedX = true;
               nextGuides.push({ isVertical: true, position: oCx });
             }
-            if (Math.abs(mTop - o.y) < 8) {
+            if (!snappedY && Math.abs(mTop - o.y) < 8) {
               adjDy = o.y - orig.y;
+              snappedY = true;
               nextGuides.push({ isVertical: false, position: o.y });
-            } else if (Math.abs(mCy - oCy) < 8) {
+            } else if (!snappedY && Math.abs(mCy - oCy) < 8) {
               adjDy = oCy - (orig.y + orig.h / 2);
+              snappedY = true;
               nextGuides.push({ isVertical: false, position: oCy });
             }
           }
         }
+        snappedAxisRef.current = { x: snappedX, y: snappedY };
         setGuides(nextGuides);
 
-        onMoveNodes((prev) =>
-          prev.map((n) => {
+        onMoveNodes((prev) => {
+          const next = prev.map((n) => {
+            if (n.locked) return n;
             const orig = st.nodeOrigins!.get(n.id);
             return orig ? { ...n, x: orig.x + adjDx, y: orig.y + adjDy } : n;
-          }),
-        );
+          });
+          liveNodesRef.current = next;
+          return next;
+        });
         return;
       }
 
@@ -679,17 +784,41 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         }
         const dxWorld = (clientX - st.startX) / zoom;
         const dyWorld = (clientY - st.startY) / zoom;
-        onMoveNodes((prev) =>
-          prev.map((n) =>
-            n.id === st.targetNodeId
-              ? {
-                  ...n,
-                  width: Math.max(n.type === 'DIVIDER' ? 40 : 100, orig.w + dxWorld),
-                  height: Math.max(n.type === 'DIVIDER' ? 24 : 44, orig.h + dyWorld),
-                }
-              : n,
-          ),
-        );
+        const corner = st.resizeCorner || 'SE';
+        const theta = ((st.rotateOrigDeg ?? 0) * Math.PI) / 180;
+        const ux = Math.cos(theta);
+        const uy = Math.sin(theta);
+        const vx = -uy;
+        const vy = ux;
+        const localDx = dxWorld * ux + dyWorld * uy;
+        const localDy = dxWorld * vx + dyWorld * vy;
+        const sx = corner === 'NE' || corner === 'SE' ? 1 : -1;
+        const sy = corner === 'SW' || corner === 'SE' ? 1 : -1;
+
+        onMoveNodes((prev) => {
+          const next = prev.map((n) => {
+            if (n.id !== st.targetNodeId || n.locked) return n;
+            const minW = n.type === 'DIVIDER' ? 40 : 100;
+            const minH = n.type === 'DIVIDER' ? 24 : 44;
+            const newW = Math.max(minW, orig.w + sx * localDx);
+            const newH = Math.max(minH, orig.h + sy * localDy);
+            const dw = newW - orig.w;
+            const dh = newH - orig.h;
+            const dcx = sx * (dw / 2) * ux + sy * (dh / 2) * vx;
+            const dcy = sx * (dw / 2) * uy + sy * (dh / 2) * vy;
+            const newCx = orig.x + orig.w / 2 + dcx;
+            const newCy = orig.y + orig.h / 2 + dcy;
+            return {
+              ...n,
+              x: newCx - newW / 2,
+              y: newCy - newH / 2,
+              width: newW,
+              height: newH,
+            };
+          });
+          liveNodesRef.current = next;
+          return next;
+        });
         return;
       }
 
@@ -703,18 +832,25 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const cx = orig.x + orig.w / 2;
         const cy = orig.y + orig.h / 2;
         const angleRad = Math.atan2(world.y - cy, world.x - cx);
-        let deg = Math.round((angleRad * 180) / Math.PI) + 135;
-        if (Math.abs(deg % 90) < 5) deg = Math.round(deg / 90) * 90;
-        onMoveNodes((prev) =>
-          prev.map((n) => (n.id === st.targetNodeId ? { ...n, rotation: deg } : n)),
-        );
+        const deltaDeg = ((angleRad - (st.rotateStartAngle ?? angleRad)) * 180) / Math.PI;
+        let deg = Math.round((st.rotateOrigDeg ?? 0) + deltaDeg);
+        deg = ((deg % 360) + 540) % 360 - 180;
+        if (Math.abs(deg % 90) < 4) deg = Math.round(deg / 90) * 90;
+        onMoveNodes((prev) => {
+          const next = prev.map((n) => (n.id === st.targetNodeId && !n.locked ? { ...n, rotation: deg } : n));
+          liveNodesRef.current = next;
+          return next;
+        });
       }
     });
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
     touchPointsRef.current.delete(e.pointerId);
-    if (touchPointsRef.current.size < 2) pinchStartRef.current = null;
+    if (touchPointsRef.current.size < 2 && pinchStartRef.current) {
+      onCommitViewport();
+      pinchStartRef.current = null;
+    }
     if (rafMoveRef.current !== null) {
       cancelAnimationFrame(rafMoveRef.current);
       rafMoveRef.current = null;
@@ -733,6 +869,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     const st = interactionRef.current;
     if (!st.type) return;
+
+    const latestNodes = liveNodesRef.current;
 
     if (st.type === 'PAN') {
       if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) < 4) {
@@ -755,60 +893,89 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     } else if (st.type === 'DRAG_NODE' && st.nodeOrigins) {
       setGuides([]);
       if (st.undoPushed) {
-        const moved = nodes.map((n) =>
-          st.nodeOrigins!.has(n.id) ? { ...n, x: snapVal(n.x), y: snapVal(n.y), updatedAt: Date.now() } : n
+        const moved = latestNodes.map((n) =>
+          st.nodeOrigins!.has(n.id) && !n.locked
+            ? {
+                ...n,
+                x: snappedAxisRef.current.x ? n.x : snapVal(n.x),
+                y: snappedAxisRef.current.y ? n.y : snapVal(n.y),
+                updatedAt: Date.now(),
+              }
+            : n,
         );
         onCommitNodes(moved);
       }
     } else if (st.type === 'RESIZE_NODE' && st.targetNodeId) {
       if (st.undoPushed) {
-        onCommitNodes(nodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
+        onCommitNodes(latestNodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
       }
     } else if (st.type === 'ROTATE_NODE' && st.targetNodeId) {
       if (st.undoPushed) {
-        onCommitNodes(nodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
+        onCommitNodes(latestNodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
       }
     } else if (st.type === 'EXPAND' && st.undoPushed) {
-      onCommitNodes(nodes.map((n) => ({ ...n, updatedAt: Date.now() })));
+      onCommitNodes(latestNodes.map((n) => (!n.locked ? { ...n, updatedAt: Date.now() } : n)));
     } else if (st.type === 'FREEHAND_SELECT') {
-      if (freehandLasso.length >= 2) {
-        const minX = Math.min(...freehandLasso.map((p) => p.x));
-        const maxX = Math.max(...freehandLasso.map((p) => p.x));
-        const minY = Math.min(...freehandLasso.map((p) => p.y));
-        const maxY = Math.max(...freehandLasso.map((p) => p.y));
-        const hitIds = new Set(
-          nodes
-            .filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY)
-            .map((n) => n.id),
-        );
-        onSelectNodes(hitIds);
+      const lasso = freehandLassoRef.current;
+      if (lasso.length >= 2) {
+        const hits =
+          lasso.length >= 3
+            ? latestNodes.filter((n) => nodeIntersectsLasso(n, lasso))
+            : (() => {
+                const minX = Math.min(...lasso.map((p) => p.x));
+                const maxX = Math.max(...lasso.map((p) => p.x));
+                const minY = Math.min(...lasso.map((p) => p.y));
+                const maxY = Math.max(...lasso.map((p) => p.y));
+                return latestNodes.filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY);
+              })();
+        const nextSet = new Set<string>(st.additiveSelect ? selectedNodeIds : []);
+        for (const h of hits) nextSet.add(h.id);
+        onSelectNodes(nextSet);
       }
+      freehandLassoRef.current = [];
       setFreehandLasso([]);
-    } else if (st.type === 'BOX_SELECT' && boxRect) {
-      const minX = Math.min(boxRect.x1, boxRect.x2);
-      const maxX = Math.max(boxRect.x1, boxRect.x2);
-      const minY = Math.min(boxRect.y1, boxRect.y2);
-      const maxY = Math.max(boxRect.y1, boxRect.y2);
-      if (maxX - minX < 5 && maxY - minY < 5) {
-        const hit = [...nodes]
-          .reverse()
-          .find((n) => maxX >= n.x && maxX <= n.x + n.width && maxY >= n.y && maxY <= n.y + n.height);
-        onSelectNodes(hit ? new Set([hit.id]) : new Set());
-      } else {
-        const hitIds = new Set(
-          nodes
-            .filter((n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY)
-            .map((n) => n.id)
-        );
-        onSelectNodes(hitIds);
+    } else if (st.type === 'BOX_SELECT') {
+      const curBox = boxRectRef.current;
+      if (curBox) {
+        const minX = Math.min(curBox.x1, curBox.x2);
+        const maxX = Math.max(curBox.x1, curBox.x2);
+        const minY = Math.min(curBox.y1, curBox.y2);
+        const maxY = Math.max(curBox.y1, curBox.y2);
+        if (maxX - minX < 5 && maxY - minY < 5) {
+          const hit = [...latestNodes]
+            .reverse()
+            .find((n) => maxX >= n.x && maxX <= n.x + n.width && maxY >= n.y && maxY <= n.y + n.height);
+          if (hit && st.additiveSelect) {
+            const next = new Set(selectedNodeIds);
+            if (next.has(hit.id)) next.delete(hit.id);
+            else next.add(hit.id);
+            onSelectNodes(next);
+          } else if (!st.additiveSelect) {
+            onSelectNodes(hit ? new Set([hit.id]) : new Set());
+          }
+          onSelectConnector(null);
+        } else {
+          const hits = latestNodes.filter(
+            (n) => n.x + n.width >= minX && n.x <= maxX && n.y + n.height >= minY && n.y <= maxY,
+          );
+          const next = new Set<string>(st.additiveSelect ? selectedNodeIds : []);
+          for (const h of hits) next.add(h.id);
+          onSelectNodes(next);
+          onSelectConnector(null);
+        }
       }
+      boxRectRef.current = null;
       setBoxRect(null);
     } else if (st.type === 'STROKE') {
+      const strokePts = activeStrokeRef.current;
       if (toolMode === 'LASER') {
         setTimeout(() => setLaserTrail([]), 1200);
-      } else if (toolMode !== 'ERASER' && activeStroke.length >= 2) {
-        onAddStroke(activeStroke, toolMode === 'HIGHLIGHTER');
+      } else if (toolMode === 'ERASER') {
+        erasedIdsRef.current.clear();
+      } else if (strokePts.length >= 2) {
+        onAddStroke(strokePts, toolMode === 'HIGHLIGHTER');
       }
+      activeStrokeRef.current = [];
       setActiveStroke([]);
     } else if (st.type === 'CONNECT' && pendingConnRef.current) {
       const pc = pendingConnRef.current;
@@ -828,6 +995,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       setPendingConn(null);
     }
 
+    snappedAxisRef.current = { x: false, y: false };
     interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
   };
 
@@ -869,8 +1037,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={() => {
+        if (rafMoveRef.current !== null) {
+          cancelAnimationFrame(rafMoveRef.current);
+          rafMoveRef.current = null;
+        }
         pendingConnRef.current = null;
+        activeStrokeRef.current = [];
+        freehandLassoRef.current = [];
+        boxRectRef.current = null;
+        erasedIdsRef.current.clear();
         setPendingConn(null);
+        setActiveStroke([]);
+        setFreehandLasso([]);
+        setBoxRect(null);
+        setGuides([]);
         interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
       }}
       onContextMenu={(e) => e.preventDefault()}
@@ -975,8 +1155,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               opacity={dimmed ? 0.18 : 0.92}
               className="pointer-events-auto cursor-pointer"
               onPointerDown={(e) => {
+                if (e.button === 2) return;
                 e.stopPropagation();
+                onSelectNodes(new Set());
                 onSelectConnector(c.id);
+              }}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                onSelectNodes(new Set());
+                onSelectConnector(c.id);
+                setEditingConnLabel(c.id);
+                setConnLabelDraft(c.label || '');
               }}
             >
               <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
@@ -1136,8 +1325,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               const activeSet = selectedNodeIds.has(id) ? selectedNodeIds : new Set([id]);
               const origins = new Map<string, { x: number; y: number; w: number; h: number }>();
               for (const n of nodes) {
-                if (activeSet.has(n.id)) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
+                if (activeSet.has(n.id) && !n.locked) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
               }
+              if (origins.size === 0) return;
               interactionRef.current = {
                 type: 'DRAG_NODE',
                 startX: e.clientX,
@@ -1147,9 +1337,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 undoPushed: false,
               };
             }}
-            onResizeStartNode={(id, e) => {
+            onResizeStartNode={(id, corner, e) => {
               const n = nodesMap.get(id);
-              if (!n) return;
+              if (!n || n.locked) return;
               const origins = new Map([[id, { x: n.x, y: n.y, w: n.width, h: n.height }]]);
               interactionRef.current = {
                 type: 'RESIZE_NODE',
@@ -1157,20 +1347,27 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 startY: e.clientY,
                 startPan: pan,
                 targetNodeId: id,
+                resizeCorner: corner,
+                rotateOrigDeg: n.rotation ?? 0,
                 nodeOrigins: origins,
                 undoPushed: false,
               };
             }}
             onRotateStartNode={(id, e) => {
               const n = nodesMap.get(id);
-              if (!n) return;
+              if (!n || n.locked) return;
               const origins = new Map([[id, { x: n.x, y: n.y, w: n.width, h: n.height }]]);
+              const world = screenToWorld(e.clientX, e.clientY);
+              const cx = n.x + n.width / 2;
+              const cy = n.y + n.height / 2;
               interactionRef.current = {
                 type: 'ROTATE_NODE',
                 startX: e.clientX,
                 startY: e.clientY,
                 startPan: pan,
                 targetNodeId: id,
+                rotateStartAngle: Math.atan2(world.y - cy, world.x - cx),
+                rotateOrigDeg: n.rotation ?? 0,
                 nodeOrigins: origins,
                 undoPushed: false,
               };
@@ -1225,6 +1422,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             autoFocus
             value={cursorChatText}
             onChange={(e) => setCursorChatText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setCursorChatText('');
+                onCancelCommentMode?.();
+              }
+            }}
             placeholder="Say something nearby..."
             className="bg-transparent text-xs placeholder:text-white/75 outline-none w-40"
           />
@@ -1351,7 +1555,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               key={cm.id}
               style={{ transform: `translate(${sx}px, ${sy}px)` }}
               onPointerDown={(e) => e.stopPropagation()}
-              className="absolute top-0 left-0 z-30"
+              className={`absolute top-0 left-0 ${isOpen ? 'z-50' : 'z-30'}`}
             >
               <button
                 onClick={() => setActiveCommentId(isOpen ? null : cm.id)}
@@ -1364,7 +1568,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               </button>
 
               {isOpen && (
-                <div className="mt-1 w-64 rounded-xl bg-white border border-[#DFE3E8] shadow-2xl p-3 text-xs text-[#282C33] z-50">
+                <div className={`mt-1 w-64 rounded-xl border shadow-2xl p-3 text-xs z-50 ${
+                  darkTheme
+                    ? 'bg-[#18191D] border-[#3F424B] text-slate-100'
+                    : 'bg-white border-[#DFE3E8] text-[#282C33]'
+                }`}>
                   <div className="flex items-center justify-between gap-2 mb-1.5">
                     <span className="font-bold truncate">{cm.authorName}</span>
                     <div className="flex items-center gap-1">
@@ -1372,7 +1580,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         <button
                           onClick={() => onToggleResolveComment(cm.id)}
                           className={`px-1.5 py-0.5 rounded text-[10px] font-bold flex items-center gap-0.5 ${
-                            cm.resolved ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 hover:bg-emerald-50 text-slate-700'
+                            cm.resolved
+                              ? 'bg-emerald-500/20 text-emerald-500'
+                              : darkTheme
+                                ? 'bg-slate-800 hover:bg-emerald-950/50 text-slate-200'
+                                : 'bg-slate-100 hover:bg-emerald-50 text-slate-700'
                           }`}
                         >
                           <Check className="w-3 h-3" /> {cm.resolved ? 'Resolved' : 'Resolve'}
@@ -1384,17 +1596,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             onDeleteComment(cm.id);
                             setActiveCommentId(null);
                           }}
-                          className="p-0.5 text-rose-500 hover:bg-rose-50 rounded"
+                          className="p-0.5 text-rose-500 hover:bg-rose-500/15 rounded"
+                          aria-label="Delete Comment"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
                       )}
-                      <button onClick={() => setActiveCommentId(null)} className="p-0.5 text-slate-400 hover:text-slate-700">
+                      <button
+                        onClick={() => setActiveCommentId(null)}
+                        className="p-0.5 text-slate-400 hover:text-slate-600"
+                        aria-label="Close Thread"
+                      >
                         <X className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <p className="text-[12px] text-[#282C33] bg-[#FAFBFC] rounded-lg p-2 border border-[#F2F3F5]">
+                  <p className={`text-[12px] rounded-lg p-2 border ${
+                    darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-[#FAFBFC] border-[#F2F3F5] text-[#282C33]'
+                  }`}>
                     {cm.text}
                   </p>
                   {cm.replies.length > 0 && (
@@ -1402,7 +1621,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       {cm.replies.map((r) => (
                         <div key={r.id} className="pl-2 border-l-2 border-[#2888FA]/40">
                           <span className="font-semibold text-[11px]">{r.authorName}: </span>
-                          <span className="text-[11px] text-[#4B5563]">{r.text}</span>
+                          <span className={`text-[11px] ${darkTheme ? 'text-slate-300' : 'text-[#4B5563]'}`}>{r.text}</span>
                         </div>
                       ))}
                     </div>
@@ -1427,9 +1646,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                           }
                         }}
                         placeholder="Reply..."
-                        className="flex-1 rounded border border-[#CED4DB] px-2 py-1 text-[11px] outline-none focus:border-[#2888FA]"
+                        className={`flex-1 rounded border px-2 py-1 text-[11px] outline-none focus:border-[#2888FA] ${
+                          darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'border-[#CED4DB] bg-white text-[#282C33]'
+                        }`}
                       />
-                      <button type="submit" className="px-2 py-1 rounded bg-[#2888FA] text-white">
+                      <button type="submit" className="px-2 py-1 rounded bg-[#2888FA] text-white" aria-label="Send Reply">
                         <Send className="w-3 h-3" />
                       </button>
                     </form>
@@ -1447,9 +1668,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             transform: `translate(${draftCommentPos.x * zoom + pan.x}px, ${draftCommentPos.y * zoom + pan.y}px)`,
           }}
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute top-0 left-0 z-40 w-64 rounded-xl bg-white border border-[#2888FA] shadow-2xl p-3 text-xs"
+          className={`absolute top-0 left-0 z-50 w-64 rounded-xl border border-[#2888FA] shadow-2xl p-3 text-xs ${
+            darkTheme ? 'bg-[#18191D] text-slate-100' : 'bg-white text-[#282C33]'
+          }`}
         >
-          <div className="flex items-center justify-between mb-1.5 font-bold text-[#282C33]">
+          <div className="flex items-center justify-between mb-1.5 font-bold">
             <span>New Comment</span>
             <button
               type="button"
@@ -1494,7 +1717,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 }
               }}
               placeholder="Write feedback or @mention..."
-              className="w-full rounded border border-[#CED4DB] p-2 text-xs text-[#282C33] outline-none focus:border-[#2888FA] resize-none"
+              className={`w-full rounded border p-2 text-xs outline-none focus:border-[#2888FA] resize-none ${
+                darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-[#CED4DB] text-[#282C33]'
+              }`}
             />
             <div className="flex justify-end gap-1.5">
               <button
@@ -1504,7 +1729,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   setDraftCommentText('');
                   onCancelCommentMode?.();
                 }}
-                className="px-2.5 py-1 rounded border border-[#CED4DB] text-[#282C33] hover:bg-[#F2F3F5]"
+                className={`px-2.5 py-1 rounded border ${
+                  darkTheme ? 'border-[#3F424B] text-slate-200 hover:bg-slate-800' : 'border-[#CED4DB] text-[#282C33] hover:bg-[#F2F3F5]'
+                }`}
               >
                 Cancel
               </button>
@@ -1570,8 +1797,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const ch = containerRef.current?.clientHeight ?? 720;
         const rawCenterX = ((minX + maxX) / 2) * zoom + pan.x;
         const rawBottomY = maxY * zoom + pan.y + 28;
-        const barLeft = Math.max(185, Math.min(cw - 185, rawCenterX));
+        const barLeft = Math.max(240, Math.min(cw - 240, rawCenterX));
         const barTop = Math.max(12, Math.min(ch - 64, rawBottomY));
+        const openUpward = barTop > ch - 250;
+        const dropdownVerticalClass = openUpward ? 'bottom-9' : 'top-9';
         const isSticky = singleSelected?.type === 'NOTE' && !!singleSelected.stickyFillHex;
         const paletteColors = isSticky
           ? [...MIRO_STICKY_PALETTE]
@@ -1581,7 +1810,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{ left: barLeft, top: barTop, transform: 'translateX(-50%)' }}
-            className={`absolute z-40 rounded-xl border px-2.5 py-1.5 shadow-2xl backdrop-blur-md flex items-center gap-1.5 text-xs whitespace-nowrap max-w-[92vw] ${
+            className={`absolute z-40 rounded-xl border px-2.5 py-1.5 shadow-2xl backdrop-blur-md flex flex-wrap items-center justify-center gap-1.5 text-xs whitespace-normal max-w-[92vw] ${
               darkTheme
                 ? 'bg-[#18191D]/95 border-[#3F424B] text-slate-100'
                 : 'bg-white/95 border-[#DFE3E8] text-[#282C33]'
@@ -1752,20 +1981,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 {singleSelected.type === 'SHAPE' && (
                   <>
                     <div className="relative">
-                      <ToolTooltip label="Swap Shape" shortcut="S" disabled={showShapePicker}>
+                      <ToolTooltip label="Swap Shape" disabled={showShapePicker}>
                         <button
                           onClick={() => {
+                            if (singleSelected.locked) return;
                             setShowShapePicker((v) => !v);
                             setShowSelectionColors(false);
                             setShowBorderMenu(false);
                           }}
-                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium"
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium whitespace-nowrap disabled:opacity-40"
                         >
                           Shape ⇄
                         </button>
                       </ToolTooltip>
                       {showShapePicker && (
-                        <div className="absolute top-9 left-0 z-50 w-52 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-4 gap-1">
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-52 rounded-xl border shadow-2xl p-2 grid grid-cols-4 gap-1 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
                           {([
                             ['RECTANGLE', '▭'],
                             ['ROUNDED_RECT', '▢'],
@@ -1788,8 +2021,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                 }
                                 setShowShapePicker(false);
                               }}
-                              className={`py-1.5 rounded-lg text-base hover:bg-[#FFF7ED] ${
-                                singleSelected.shapeKind === sk ? 'bg-[#FFF7ED] text-[#AB4200]' : ''
+                              aria-label={sk.replace(/_/g, ' ')}
+                              title={sk.replace(/_/g, ' ')}
+                              className={`py-1.5 rounded-lg text-base ${
+                                singleSelected.shapeKind === sk
+                                  ? 'bg-[#FFF7ED] text-[#AB4200]'
+                                  : darkTheme
+                                    ? 'hover:bg-slate-800'
+                                    : 'hover:bg-[#FFF7ED]'
                               }`}
                             >
                               {glyph}
@@ -1802,17 +2041,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       <ToolTooltip label="Border Line Style" disabled={showBorderMenu}>
                         <button
                           onClick={() => {
+                            if (singleSelected.locked) return;
                             setShowBorderMenu((v) => !v);
                             setShowShapePicker(false);
                             setShowSelectionColors(false);
                           }}
-                          className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold"
+                          disabled={singleSelected.locked}
+                          className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold disabled:opacity-40"
+                          aria-label="Border Line Style"
                         >
                           ○
                         </button>
                       </ToolTooltip>
                       {showBorderMenu && (
-                        <div className="absolute top-9 left-0 z-50 w-32 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-1.5 flex flex-col gap-0.5 text-xs">
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-32 rounded-xl border shadow-2xl p-1.5 flex flex-col gap-0.5 text-xs ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
                           {(['solid', 'dashed', 'dotted', 'none'] as const).map((bs) => (
                             <button
                               key={bs}
@@ -1820,7 +2064,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                                 onUpdateSingleNode?.({ ...singleSelected, borderStyle: bs, updatedAt: Date.now() }, true);
                                 setShowBorderMenu(false);
                               }}
-                              className={`w-full px-2 py-1 rounded text-left capitalize hover:bg-[#FAFBFC] ${
+                              className={`w-full px-2 py-1 rounded text-left capitalize ${
+                                darkTheme ? 'hover:bg-slate-800' : 'hover:bg-[#FAFBFC]'
+                              } ${
                                 (singleSelected.borderStyle || 'solid') === bs ? 'font-bold text-[#2888FA]' : ''
                               }`}
                             >
@@ -1957,20 +2203,31 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     <ToolTooltip label="Color" shortcut="Alt+K" disabled={showSelectionColors}>
                       <button
                         onClick={() => {
+                          if (singleSelected.locked) return;
                           setShowSelectionColors((v) => !v);
                           setShowShapePicker(false);
+                          setShowBorderMenu(false);
                         }}
-                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                        disabled={singleSelected.locked}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
                         aria-label="Color"
                       >
                         <span
-                          style={{ backgroundColor: singleSelected.stickyFillHex || singleSelected.colorHex }}
+                          style={{
+                            backgroundColor:
+                              singleSelected.stickyFillHex ||
+                              singleSelected.fillHex ||
+                              singleSelected.borderColorHex ||
+                              singleSelected.colorHex,
+                          }}
                           className="w-3.5 h-3.5 rounded-full border border-black/20"
                         />
                       </button>
                     </ToolTooltip>
                     {showSelectionColors && (
-                      <div className="absolute top-9 left-0 z-50 w-48 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-2 grid grid-cols-6 gap-1.5">
+                      <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${
+                        darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                      }`}>
                         {paletteColors.slice(0, 18).map((hex) => (
                           <button
                             key={hex}
@@ -1979,6 +2236,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                               setShowSelectionColors(false);
                             }}
                             style={{ backgroundColor: hex }}
+                            aria-label={`Color ${hex}`}
                             className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
                           />
                         ))}
@@ -2035,18 +2293,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{
-              left: Math.max(160, Math.min(cw - 160, mx)),
+              left: Math.max(220, Math.min(cw - 220, mx)),
               top: Math.max(12, Math.min(ch - 56, my)),
               transform: 'translateX(-50%)',
             }}
-            className="absolute z-40 rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] px-2 py-1 shadow-2xl flex items-center gap-1 text-xs"
+            className={`absolute z-40 rounded-xl border px-2 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-1 text-xs max-w-[92vw] ${
+              darkTheme ? 'border-[#3F424B] bg-[#18191D] text-slate-100' : 'border-[#DFE3E8] bg-white text-[#282C33]'
+            }`}
           >
             {(['STRAIGHT', 'ORTHOGONAL', 'BEZIER', 'CYCLICAL', 'SKETCH'] as ConnectorStyle[]).map((st) => (
               <ToolTooltip key={st} label="Line Shape" shortcut="A">
                 <button
                   onClick={() => onUpdateConnector?.({ ...conn, style: st })}
                   className={`p-1 rounded-lg ${
-                    conn.style === st ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-[#F2F3F5] text-[#282C33]'
+                    conn.style === st
+                      ? 'bg-[#FFF7ED] text-[#AB4200]'
+                      : darkTheme
+                        ? 'hover:bg-slate-800 text-slate-200'
+                        : 'hover:bg-[#F2F3F5] text-[#282C33]'
                   }`}
                   aria-label="Change Line Shape"
                 >
@@ -2054,11 +2318,60 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 </button>
               </ToolTooltip>
             ))}
-            <div className="w-px h-4 bg-slate-300 mx-0.5" />
+            <div className={`w-px h-4 mx-0.5 ${darkTheme ? 'bg-slate-700' : 'bg-slate-300'}`} />
+            {editingConnLabel === conn.id ? (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  onUpdateConnector?.({ ...conn, label: connLabelDraft.trim() });
+                  setEditingConnLabel(null);
+                }}
+                className="flex items-center gap-1"
+              >
+                <input
+                  autoFocus
+                  value={connLabelDraft}
+                  onChange={(e) => setConnLabelDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setEditingConnLabel(null);
+                    }
+                  }}
+                  placeholder="Label..."
+                  className={`w-24 rounded border px-1.5 py-0.5 text-[11px] outline-none focus:border-[#2888FA] ${
+                    darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-[#CED4DB] text-[#282C33]'
+                  }`}
+                />
+                <button type="submit" className="px-1.5 py-0.5 rounded bg-[#2888FA] text-white text-[10px] font-semibold">
+                  Save
+                </button>
+              </form>
+            ) : (
+              <ToolTooltip label={conn.label ? 'Edit Label' : 'Add Label'}>
+                <button
+                  onClick={() => {
+                    setEditingConnLabel(conn.id);
+                    setConnLabelDraft(conn.label || '');
+                  }}
+                  className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 ${
+                    darkTheme ? 'hover:bg-slate-800' : 'hover:bg-[#F2F3F5]'
+                  }`}
+                >
+                  <Edit3 className="w-3 h-3" /> {conn.label ? conn.label : 'Label'}
+                </button>
+              </ToolTooltip>
+            )}
             <ToolTooltip label="Toggle Arrowhead" shortcut="Shift+W">
               <button
                 onClick={() => onUpdateConnector?.({ ...conn, hasArrowHead: !conn.hasArrowHead })}
-                className={`px-2 py-1 rounded-lg font-semibold ${conn.hasArrowHead ? 'bg-[#282C33] text-white' : 'hover:bg-[#F2F3F5]'}`}
+                className={`px-2 py-1 rounded-lg font-semibold ${
+                  conn.hasArrowHead
+                    ? 'bg-[#282C33] text-white'
+                    : darkTheme
+                      ? 'hover:bg-slate-800'
+                      : 'hover:bg-[#F2F3F5]'
+                }`}
               >
                 →
               </button>
@@ -2076,7 +2389,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             <ToolTooltip label="Delete Connector" shortcut="Del">
               <button
                 onClick={() => onDeleteConnector?.(conn.id)}
-                className="p-1.5 rounded-lg hover:bg-rose-50 text-rose-500"
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500"
                 aria-label="Delete Connector"
               >
                 <Trash2 className="w-3.5 h-3.5" />

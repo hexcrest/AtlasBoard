@@ -208,6 +208,21 @@ export function App() {
   const [activeConnectors, setActiveConnectors] = useState<BoardConnector[]>([]);
   const [activeStrokes, setActiveStrokes] = useState<FreehandStroke[]>([]);
   const tabCacheRef = useRef<Map<string, SnapshotPayload>>(new Map());
+  const hydratedBoardIdRef = useRef<string>('');
+  const allBoardsRef = useRef<Board[]>(allBoards);
+  allBoardsRef.current = allBoards;
+  const activeContentRef = useRef<{ nodes: CanvasNode[]; connectors: BoardConnector[]; strokes: FreehandStroke[] }>({
+    nodes: activeNodes,
+    connectors: activeConnectors,
+    strokes: activeStrokes,
+  });
+  activeContentRef.current = { nodes: activeNodes, connectors: activeConnectors, strokes: activeStrokes };
+  const pendingPostLoginRouteRef = useRef<AppRoute | null>(null);
+  const prePresentationViewRef = useRef<{ pan: { x: number; y: number }; zoom: number } | null>(null);
+  const cancelDocTitleRef = useRef(false);
+  const [editingPageId, setEditingPageId] = useState<string | null>(null);
+  const [pageTitleDraft, setPageTitleDraft] = useState('');
+  const cancelPageEditRef = useRef(false);
   const paintFormatStyleRef = useRef<Partial<CanvasNode> | null>(null);
 
   // Google Drive & Online Real-Time Collaboration state
@@ -352,7 +367,13 @@ export function App() {
 
       const { bList } = await reloadWorkspaceData();
       setCurrentUser(user);
+      const rawDocMatch = window.location.hash.startsWith('#/document/')
+        ? window.location.hash.slice('#/document/'.length).split('?')[0]
+        : '';
       const initialRoute = parseHashRoute(Boolean(user));
+      if (!user && rawDocMatch) {
+        pendingPostLoginRouteRef.current = { view: 'document', documentId: rawDocMatch };
+      }
       setRoute(initialRoute);
       if (initialRoute.view === 'document') {
         let doc = bList.find((b) => b.id === initialRoute.documentId);
@@ -384,13 +405,26 @@ export function App() {
     })();
   }, [reloadWorkspaceData, navigate]);
 
+  // Listen to Drive token updates/expirations (401 -> clearDriveToken)
+  useEffect(() => {
+    const syncDriveAuth = () => {
+      setDriveConnected(Boolean(getValidDriveAccessToken()));
+    };
+    window.addEventListener('atlasboard-drive-auth', syncDriveAuth);
+    return () => window.removeEventListener('atlasboard-drive-auth', syncDriveAuth);
+  }, []);
+
   // Listen to browser hash back/forward
   useEffect(() => {
     const onHash = () => {
       const next = parseHashRoute(Boolean(currentUser));
+      if (!currentUser && window.location.hash.startsWith('#/document/')) {
+        const id = window.location.hash.slice('#/document/'.length).split('?')[0];
+        if (id) pendingPostLoginRouteRef.current = { view: 'document', documentId: id };
+      }
       setRoute(next);
       if (next.view === 'document') {
-        const doc = allBoards.find((b) => b.id === next.documentId);
+        const doc = allBoardsRef.current.find((b) => b.id === next.documentId);
         if (doc) {
           setActiveBoardId(doc.id);
           setPan({ x: doc.viewportX, y: doc.viewportY });
@@ -400,7 +434,7 @@ export function App() {
     };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
-  }, [currentUser, allBoards]);
+  }, [currentUser]);
 
   const activeBoard = useMemo(() => allBoards.find((b) => b.id === activeBoardId) ?? null, [allBoards, activeBoardId]);
   const boardNodes = activeNodes;
@@ -414,6 +448,7 @@ export function App() {
   // Hydrate isolated active board slice + maintain 25-tab LRU cache for zero-lag switching across 15+ tabs
   useEffect(() => {
     if (!activeBoardId) {
+      hydratedBoardIdRef.current = '';
       setActiveNodes([]);
       setActiveConnectors([]);
       setActiveStrokes([]);
@@ -428,11 +463,13 @@ export function App() {
       // Refresh LRU insertion order
       tabCacheRef.current.delete(activeBoardId);
       tabCacheRef.current.set(activeBoardId, cached);
+      hydratedBoardIdRef.current = activeBoardId;
       setActiveNodes(cached.nodes);
       setActiveConnectors(cached.connectors);
       setActiveStrokes(cached.strokes);
       return;
     }
+    hydratedBoardIdRef.current = '';
     let cancelled = false;
     void dbStore.getBoardContent(activeBoardId).then((res) => {
       if (cancelled) return;
@@ -443,6 +480,7 @@ export function App() {
         const oldestKey = tabCacheRef.current.keys().next().value;
         if (oldestKey) tabCacheRef.current.delete(oldestKey);
       }
+      hydratedBoardIdRef.current = activeBoardId;
       setActiveNodes(sorted);
       setActiveConnectors(res.connectors);
       setActiveStrokes(res.strokes);
@@ -452,9 +490,9 @@ export function App() {
     };
   }, [activeBoardId]);
 
-  // Keep LRU tab cache in sync whenever active tab buffers change
+  // Keep LRU tab cache in sync whenever active tab buffers change (after hydration completes)
   useEffect(() => {
-    if (!activeBoardId) return;
+    if (!activeBoardId || hydratedBoardIdRef.current !== activeBoardId) return;
     tabCacheRef.current.set(activeBoardId, {
       nodes: activeNodes,
       connectors: activeConnectors,
@@ -462,23 +500,25 @@ export function App() {
     });
   }, [activeBoardId, activeNodes, activeConnectors, activeStrokes]);
 
-  // Debounced Google Drive Auto-Sync whenever active board is mutated
+  // Debounced Google Drive Auto-Sync whenever active board is mutated (without loop on setAllBoards)
   useEffect(() => {
     if (!driveConnected || !driveAutoSync || !activeBoardId || driveDirtyTick === 0) return;
-    const b = allBoards.find((x) => x.id === activeBoardId);
-    if (!b) return;
     const timer = window.setTimeout(() => {
+      setDriveDirtyTick(0);
+      const b = allBoardsRef.current.find((x) => x.id === activeBoardId);
+      if (!b) return;
       const tok = getValidDriveAccessToken();
       if (!tok) return;
+      const snapshot = activeContentRef.current;
       setDriveSyncing(true);
       void dbStore
         .getPref<CanvasComment[]>(`comments_${b.id}`)
         .then((cmts) =>
           saveBoardToDrive(tok, {
             board: b,
-            nodes: activeNodes,
-            connectors: activeConnectors,
-            strokes: activeStrokes,
+            nodes: snapshot.nodes,
+            connectors: snapshot.connectors,
+            strokes: snapshot.strokes,
             comments: cmts || [],
           }),
         )
@@ -491,7 +531,7 @@ export function App() {
         .finally(() => setDriveSyncing(false));
     }, 2200);
     return () => window.clearTimeout(timer);
-  }, [driveDirtyTick, driveConnected, driveAutoSync, activeBoardId, allBoards, activeNodes, activeConnectors, activeStrokes]);
+  }, [driveDirtyTick, driveConnected, driveAutoSync, activeBoardId]);
 
   // Google Drive connect & sync helpers
   const syncSingleBoardToDrive = useCallback(
@@ -599,12 +639,13 @@ export function App() {
   useEffect(() => {
     if (!activeBoardId) {
       setBoardComments([]);
+      setBoardNotesDraft('');
       return;
     }
     void dbStore.getPref<CanvasComment[]>(`comments_${activeBoardId}`).then((saved) => {
       setBoardComments(saved || []);
     });
-    const b = allBoards.find((x) => x.id === activeBoardId);
+    const b = allBoardsRef.current.find((x) => x.id === activeBoardId);
     setBoardNotesDraft(b?.boardNotes || '');
   }, [activeBoardId]);
 
@@ -631,14 +672,22 @@ export function App() {
         },
         onTimerSync: (tm) => setCollabTimer(tm),
         onBoardPatch: (snap) => {
-          void dbStore
-            .replaceBoardContent(activeBoardId, snap.nodes, snap.connectors, snap.strokes)
-            .then(() => {
-              setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...snap.nodes]);
-              setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== activeBoardId), ...snap.connectors]);
-              setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== activeBoardId), ...snap.strokes]);
-              if (snap.comments) setBoardComments(snap.comments);
-            });
+          tabCacheRef.current.set(activeBoardId, {
+            nodes: snap.nodes,
+            connectors: snap.connectors,
+            strokes: snap.strokes,
+          });
+          setActiveNodes(snap.nodes);
+          setActiveConnectors(snap.connectors);
+          setActiveStrokes(snap.strokes);
+          setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...snap.nodes]);
+          setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== activeBoardId), ...snap.connectors]);
+          setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== activeBoardId), ...snap.strokes]);
+          if (snap.comments) {
+            setBoardComments(snap.comments);
+            void dbStore.setPref(`comments_${activeBoardId}`, snap.comments);
+          }
+          void dbStore.replaceBoardContent(activeBoardId, snap.nodes, snap.connectors, snap.strokes);
         },
         onCommentAdded: (cm) => {
           setBoardComments((prev) => {
@@ -708,9 +757,18 @@ export function App() {
 
   const documentPages = useMemo(() => {
     if (!rootDocument) return [];
-    const childPages = allBoards.filter((b) => b.parentBoardId === rootDocument.id && !b.parentNodeId);
+    const childPages = allBoards.filter(
+      (b) => b.parentBoardId === rootDocument.id && !b.parentNodeId && !b.trashed,
+    );
     return [rootDocument, ...childPages];
   }, [allBoards, rootDocument]);
+
+  const visibleTabBoards = useMemo(() => {
+    const byId = new Map(allBoards.map((b) => [b.id, b]));
+    return openDocTabIds
+      .map((tid) => byId.get(tid))
+      .filter((b): b is Board => Boolean(b && !b.trashed));
+  }, [openDocTabIds, allBoards]);
 
   const breadcrumbs = useMemo(() => {
     const byId = new Map(allBoards.map((b) => [b.id, b]));
@@ -724,8 +782,13 @@ export function App() {
   }, [allBoards, activeBoard]);
 
   const currentPayload = useCallback(
-    (): SnapshotPayload => ({ nodes: boardNodes, connectors: boardConnectors, strokes: boardStrokes }),
-    [boardNodes, boardConnectors, boardStrokes]
+    (): SnapshotPayload => ({
+      nodes: boardNodes,
+      connectors: boardConnectors,
+      strokes: boardStrokes,
+      links: nodeLinks.filter((l) => l.sourceBoardId === activeBoardId || l.targetBoardId === activeBoardId),
+    }),
+    [boardNodes, boardConnectors, boardStrokes, nodeLinks, activeBoardId]
   );
 
   const pushUndo = useCallback(() => {
@@ -739,9 +802,9 @@ export function App() {
   }, [activeBoardId, currentPayload]);
 
   const applyBoardPayload = useCallback(async (boardId: string, payload: SnapshotPayload) => {
-    await dbStore.replaceBoardContent(boardId, payload.nodes, payload.connectors, payload.strokes);
     tabCacheRef.current.set(boardId, payload);
     if (boardId === activeBoardId) {
+      hydratedBoardIdRef.current = boardId;
       setActiveNodes(payload.nodes);
       setActiveConnectors(payload.connectors);
       setActiveStrokes(payload.strokes);
@@ -750,7 +813,26 @@ export function App() {
     setAllNodes((prev) => [...prev.filter((n) => n.boardId !== boardId), ...payload.nodes]);
     setAllConnectors((prev) => [...prev.filter((c) => c.boardId !== boardId), ...payload.connectors]);
     setAllStrokes((prev) => [...prev.filter((s) => s.boardId !== boardId), ...payload.strokes]);
-  }, [activeBoardId]);
+    if (payload.links) {
+      const restored = payload.links;
+      setNodeLinks((prev) => {
+        const prevBoardLinks = prev.filter((l) => l.sourceBoardId === boardId || l.targetBoardId === boardId);
+        const restoredIds = new Set(restored.map((l) => l.id));
+        for (const old of prevBoardLinks) {
+          if (!restoredIds.has(old.id)) void dbStore.deleteLink(old.id);
+        }
+        for (const lk of restored) void dbStore.saveLink(lk);
+        return [
+          ...prev.filter((l) => l.sourceBoardId !== boardId && l.targetBoardId !== boardId),
+          ...restored,
+        ];
+      });
+    }
+    await dbStore.replaceBoardContent(boardId, payload.nodes, payload.connectors, payload.strokes);
+    if (boardId === activeBoardId) {
+      broadcastCurrentBoard(payload.nodes, payload.connectors, payload.strokes);
+    }
+  }, [activeBoardId, broadcastCurrentBoard]);
 
   const handleUndo = useCallback(async () => {
     const stack = undoMapRef.current.get(activeBoardId);
@@ -805,12 +887,14 @@ export function App() {
   );
 
   const openDocument = useCallback(
-    async (boardId: string, options?: { focusNodeId?: string }) => {
+    async (boardId: string, options?: { focusNodeId?: string; boardOverride?: Board }) => {
       if (activeBoardId) await commitViewport();
-      const b = allBoards.find((x) => x.id === boardId);
+      const b = options?.boardOverride ?? allBoardsRef.current.find((x) => x.id === boardId);
       if (!b) return;
       const touched = { ...b, lastOpenedAt: Date.now() };
-      setAllBoards((prev) => prev.map((x) => (x.id === touched.id ? touched : x)));
+      setAllBoards((prev) =>
+        prev.some((x) => x.id === touched.id) ? prev.map((x) => (x.id === touched.id ? touched : x)) : [...prev, touched],
+      );
       await dbStore.saveBoard(touched);
 
       setActiveBoardId(b.id);
@@ -818,6 +902,7 @@ export function App() {
       setSelectedConnectorId(null);
       setSpotlightNodeId(null);
       setEditingNodeId(null);
+      setPresentationActive(false);
       closeAllToolPopovers();
       setPan({ x: b.viewportX, y: b.viewportY });
       setZoom(b.viewportZoom || 1);
@@ -832,7 +917,7 @@ export function App() {
         }
       }
     },
-    [activeBoardId, allBoards, allNodes, commitViewport, focusOnNode, navigate, closeAllToolPopovers]
+    [activeBoardId, allNodes, commitViewport, focusOnNode, navigate, closeAllToolPopovers]
   );
 
   const createBlankBoard = useCallback(
@@ -909,7 +994,7 @@ export function App() {
       setCurrentUser(user);
       const hasDrive = Boolean(getValidDriveAccessToken());
       setDriveConnected(hasDrive);
-      await reloadWorkspaceData();
+      const { bList } = await reloadWorkspaceData();
       if (pendingTemplateId) {
         const tpl = STARTER_TEMPLATES.find((t) => t.id === pendingTemplateId);
         setPendingTemplateId(null);
@@ -918,9 +1003,28 @@ export function App() {
           return;
         }
       }
+      const pendingRoute = pendingPostLoginRouteRef.current;
+      pendingPostLoginRouteRef.current = null;
+      if (pendingRoute?.view === 'document') {
+        let doc = bList.find((b) => b.id === pendingRoute.documentId);
+        if (!doc) {
+          const remote = await fetchSharedBoardFromCloud(pendingRoute.documentId);
+          if (remote) {
+            doc = { ...remote.board, ownerId: user.id, shared: true };
+            await dbStore.saveBoard(doc);
+            await dbStore.replaceBoardContent(doc.id, remote.nodes, remote.connectors, remote.strokes);
+            if (remote.comments?.length) await dbStore.setPref(`comments_${doc.id}`, remote.comments);
+            await reloadWorkspaceData();
+          }
+        }
+        if (doc) {
+          await openDocument(doc.id, { boardOverride: doc });
+          return;
+        }
+      }
       navigate({ view: 'home', folderId: 'recent' });
     },
-    [pendingTemplateId, reloadWorkspaceData, createFromTemplate, navigate]
+    [pendingTemplateId, reloadWorkspaceData, createFromTemplate, openDocument, navigate]
   );
 
   const fitToScreen = useCallback(() => {
@@ -1004,6 +1108,7 @@ export function App() {
         ...partial,
       };
       setActiveNodes((prev) => [...prev, node].sort((a, b) => a.zIndex - b.zIndex));
+      setAllNodes((prev) => [...prev, node]);
       setSelectedNodeIds(new Set([node.id]));
       setDriveDirtyTick((t) => t + 1);
       await dbStore.saveNode(node);
@@ -1112,6 +1217,23 @@ export function App() {
     }
   }, [isRecordingVoice, addNode, showToast]);
 
+  useEffect(() => {
+    if (route.view !== 'document' && mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+      mediaRecorderRef.current = null;
+      setIsRecordingVoice(false);
+    }
+  }, [route.view]);
+
+  useEffect(() => {
+    return () => {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+        mediaRecorderRef.current = null;
+      }
+    };
+  }, []);
+
   const createSnapshot = useCallback(
     async (label: string) => {
       if (!activeBoardId) return;
@@ -1132,27 +1254,36 @@ export function App() {
     if (selectedConnectorId) {
       pushUndo();
       setActiveConnectors((prev) => prev.filter((c) => c.id !== selectedConnectorId));
+      setAllConnectors((prev) => prev.filter((c) => c.id !== selectedConnectorId));
       setDriveDirtyTick((t) => t + 1);
       await dbStore.deleteConnector(selectedConnectorId);
       setSelectedConnectorId(null);
       return;
     }
-    if (selectedNodeIds.size === 0) return;
+    const unlockedIds = activeNodes
+      .filter((n) => selectedNodeIds.has(n.id) && !n.locked)
+      .map((n) => n.id);
+    if (unlockedIds.length === 0) {
+      if (selectedNodeIds.size > 0) showToast('Selected item is locked — unlock to delete');
+      return;
+    }
     pushUndo();
-    const ids = new Set(selectedNodeIds);
+    const ids = new Set(unlockedIds);
     setActiveNodes((prev) => prev.filter((n) => !ids.has(n.id)));
+    setAllNodes((prev) => prev.filter((n) => !ids.has(n.id)));
     setActiveConnectors((prev) => prev.filter((c) => !ids.has(c.fromNodeId) && !ids.has(c.toNodeId)));
+    setAllConnectors((prev) => prev.filter((c) => !ids.has(c.fromNodeId) && !ids.has(c.toNodeId)));
     setNodeLinks((prev) => prev.filter((l) => !ids.has(l.sourceNodeId) && !ids.has(l.targetNodeId)));
     setSelectedNodeIds(new Set());
     setDriveDirtyTick((t) => t + 1);
     for (const id of ids) await dbStore.deleteNode(id);
-  }, [selectedConnectorId, selectedNodeIds, pushUndo]);
+  }, [activeNodes, selectedConnectorId, selectedNodeIds, pushUndo, showToast]);
 
   const handleTransformSelected = useCallback(
     async (kind: TransformKind) => {
-      const selected = boardNodes.filter((n) => selectedNodeIds.has(n.id));
+      const selected = boardNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
       if (selected.length < 2) {
-        showToast('Select at least 2 shapes/cards to transform');
+        showToast('Select at least 2 unlocked shapes/cards to transform');
         return;
       }
       await createSnapshot(`Before ${kind.toLowerCase().replace('_', ' ')}`);
@@ -1169,6 +1300,9 @@ export function App() {
         nextConns = [...kept, ...res.newConnectors];
       }
 
+      if (kind === 'PRESENTATION' && res.orderedSlideNodeIds.length > 0) {
+        prePresentationViewRef.current = { pan, zoom };
+      }
       await applyBoardPayload(activeBoardId, { nodes: nextNodes, connectors: nextConns, strokes: boardStrokes });
       if (kind === 'PRESENTATION' && res.orderedSlideNodeIds.length > 0) {
         setPresentationSlideIds(res.orderedSlideNodeIds);
@@ -1187,6 +1321,8 @@ export function App() {
       activeBoardId,
       boardConnectors,
       boardStrokes,
+      pan,
+      zoom,
       createSnapshot,
       pushUndo,
       applyBoardPayload,
@@ -1237,13 +1373,14 @@ export function App() {
       updatedAt: now,
     }));
     setActiveNodes((prev) => [...prev, ...copies]);
+    setAllNodes((prev) => [...prev, ...copies]);
     setSelectedNodeIds(new Set(copies.map((c) => c.id)));
     setDriveDirtyTick((t) => t + 1);
     await dbStore.saveNodesBatch(copies);
   }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleAlignSelected = useCallback(async () => {
-    const sel = activeNodes.filter((n) => selectedNodeIds.has(n.id)).sort((a, b) => a.x - b.x);
+    const sel = activeNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked).sort((a, b) => a.x - b.x);
     if (sel.length < 2) return;
     pushUndo();
     const avgY = Math.round(sel.reduce((s, n) => s + n.y, 0) / sel.length / 20) * 20;
@@ -1255,49 +1392,65 @@ export function App() {
     });
     const map = new Map(aligned.map((n) => [n.id, n]));
     setActiveNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
+    setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
     setDriveDirtyTick((t) => t + 1);
     await dbStore.saveNodesBatch(aligned);
   }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleAdjustSelectedFontSize = useCallback(
     async (delta: number) => {
-      if (selectedNodeIds.size === 0) return;
+      const targets = activeNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+      if (targets.length === 0) return;
       pushUndo();
+      const targetIds = new Set(targets.map((n) => n.id));
       const updated = activeNodes.map((n) =>
-        selectedNodeIds.has(n.id)
+        targetIds.has(n.id)
           ? { ...n, fontSize: Math.min(48, Math.max(10, (n.fontSize ?? 14) + delta)), updatedAt: Date.now() }
           : n,
       );
+      const changed = updated.filter((n) => targetIds.has(n.id));
+      const changedMap = new Map(changed.map((n) => [n.id, n]));
       setActiveNodes(updated);
+      setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
       setDriveDirtyTick((t) => t + 1);
-      await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
+      await dbStore.saveNodesBatch(changed);
     },
     [activeNodes, selectedNodeIds, pushUndo],
   );
 
   const handleToggleSelectedBold = useCallback(async () => {
-    if (selectedNodeIds.size === 0) return;
+    const targets = activeNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+    if (targets.length === 0) return;
     pushUndo();
+    const targetIds = new Set(targets.map((n) => n.id));
     const updated = activeNodes.map((n) =>
-      selectedNodeIds.has(n.id)
+      targetIds.has(n.id)
         ? { ...n, fontWeight: (n.fontWeight === 'bold' ? 'normal' : 'bold') as 'normal' | 'bold', updatedAt: Date.now() }
         : n,
     );
+    const changed = updated.filter((n) => targetIds.has(n.id));
+    const changedMap = new Map(changed.map((n) => [n.id, n]));
     setActiveNodes(updated);
+    setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
     setDriveDirtyTick((t) => t + 1);
-    await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
+    await dbStore.saveNodesBatch(changed);
   }, [activeNodes, selectedNodeIds, pushUndo]);
 
   const handleNudgeSelected = useCallback(
     async (dx: number, dy: number) => {
-      if (selectedNodeIds.size === 0) return;
+      const targets = activeNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+      if (targets.length === 0) return;
       pushUndo();
+      const targetIds = new Set(targets.map((n) => n.id));
       const updated = activeNodes.map((n) =>
-        selectedNodeIds.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy, updatedAt: Date.now() } : n,
+        targetIds.has(n.id) ? { ...n, x: n.x + dx, y: n.y + dy, updatedAt: Date.now() } : n,
       );
+      const changed = updated.filter((n) => targetIds.has(n.id));
+      const changedMap = new Map(changed.map((n) => [n.id, n]));
       setActiveNodes(updated);
+      setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
       setDriveDirtyTick((t) => t + 1);
-      await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
+      await dbStore.saveNodesBatch(changed);
       broadcastCurrentBoard(updated);
     },
     [activeNodes, selectedNodeIds, pushUndo, broadcastCurrentBoard],
@@ -1308,6 +1461,7 @@ export function App() {
       const inside = activeNodes.filter(
         (n) =>
           n.id !== frameNode.id &&
+          !n.locked &&
           n.x + n.width / 2 >= frameNode.x &&
           n.x + n.width / 2 <= frameNode.x + frameNode.width &&
           n.y + n.height / 2 >= frameNode.y &&
@@ -1338,6 +1492,7 @@ export function App() {
       const map = new Map(arranged.map((n) => [n.id, n]));
       const next = activeNodes.map((n) => map.get(n.id) ?? n);
       setActiveNodes(next);
+      setAllNodes((prev) => prev.map((n) => map.get(n.id) ?? n));
       setDriveDirtyTick((t) => t + 1);
       await dbStore.saveNodesBatch(arranged);
       showToast(`Arranged ${arranged.length} item(s) in grid`);
@@ -1350,7 +1505,7 @@ export function App() {
       const style = paintFormatStyleRef.current;
       if (!style) return;
       const target = activeNodes.find((n) => n.id === targetNodeId);
-      if (!target) return;
+      if (!target || target.locked) return;
       pushUndo();
       const updated = {
         ...target,
@@ -1359,6 +1514,7 @@ export function App() {
       };
       const next = activeNodes.map((n) => (n.id === targetNodeId ? updated : n));
       setActiveNodes(next);
+      setAllNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
       setSelectedNodeIds(new Set([targetNodeId]));
       setToolMode('SELECT');
       setDriveDirtyTick((t) => t + 1);
@@ -1371,7 +1527,7 @@ export function App() {
   const handleOpenSubBoard = useCallback(
     async (frameNode: CanvasNode) => {
       if (!currentUser) return;
-      if (frameNode.subBoardId && allBoards.some((b) => b.id === frameNode.subBoardId)) {
+      if (frameNode.subBoardId && allBoardsRef.current.some((b) => b.id === frameNode.subBoardId && !b.trashed)) {
         await openDocument(frameNode.subBoardId);
         return;
       }
@@ -1393,12 +1549,10 @@ export function App() {
       await dbStore.saveNode(updatedFrame);
       setAllBoards((prev) => [...prev, sub]);
       setActiveNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
-      setActiveBoardId(sub.id);
-      setPan({ x: 0, y: 0 });
-      setZoom(1);
-      navigate({ view: 'document', documentId: sub.id });
+      setAllNodes((prev) => prev.map((n) => (n.id === updatedFrame.id ? updatedFrame : n)));
+      await openDocument(sub.id, { boardOverride: sub });
     },
-    [currentUser, allBoards, activeBoardId, openDocument, navigate],
+    [currentUser, activeBoardId, openDocument],
   );
 
   const handleStartPresentation = useCallback(() => {
@@ -1409,11 +1563,23 @@ export function App() {
       showToast('Add at least one item to present');
       return;
     }
+    prePresentationViewRef.current = { pan, zoom };
     setPresentationSlideIds(ordered.map((n) => n.id));
     setPresentationIndex(0);
     setPresentationActive(true);
     focusOnNode(ordered[0], 1.15);
-  }, [boardNodes, focusOnNode, showToast]);
+  }, [boardNodes, pan, zoom, focusOnNode, showToast]);
+
+  const handleExitPresentation = useCallback(() => {
+    setPresentationActive(false);
+    if (prePresentationViewRef.current) {
+      const { pan: p, zoom: z } = prePresentationViewRef.current;
+      prePresentationViewRef.current = null;
+      setPan(p);
+      setZoom(z);
+      void commitViewport(p, z);
+    }
+  }, [commitViewport]);
 
   const handleCreateNewPage = useCallback(async () => {
     if (!rootDocument || !currentUser) return;
@@ -1433,7 +1599,7 @@ export function App() {
     };
     await dbStore.saveBoard(np);
     setAllBoards((p) => [...p, np]);
-    await openDocument(np.id);
+    await openDocument(np.id, { boardOverride: np });
   }, [rootDocument, currentUser, documentPages.length, openDocument]);
 
   const handleSwitchPage = useCallback(
@@ -1493,6 +1659,7 @@ export function App() {
     if (route.view !== 'document') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !isEditableTarget(e.target)) {
+        e.preventDefault();
         setIsSpacePressed(true);
       }
       const inInput = isEditableTarget(e.target);
@@ -1515,7 +1682,7 @@ export function App() {
       // Always allow Escape
       if (e.key === 'Escape') {
         if (pendingPlacement) setPendingPlacement(null);
-        else if (presentationActive) setPresentationActive(false);
+        else if (presentationActive) handleExitPresentation();
         else if (showHelpModal) setShowHelpModal(false);
         else if (showDriveManager) setShowDriveManager(false);
         else if (showSearch) setShowSearch(false);
@@ -1635,6 +1802,7 @@ export function App() {
             }));
             copiedNodesRef.current = pasted;
             setActiveNodes((prev) => [...prev, ...pasted]);
+            setAllNodes((prev) => [...prev, ...pasted]);
             setSelectedNodeIds(new Set(pasted.map((p) => p.id)));
             setDriveDirtyTick((t) => t + 1);
             void dbStore.saveNodesBatch(pasted);
@@ -1777,6 +1945,42 @@ export function App() {
         } else if (key === 'w') {
           e.preventDefault();
           setShowBoardNotes((v) => !v);
+        } else if (key === 'k') {
+          if (selectedNodeIds.size > 0) {
+            e.preventDefault();
+            const unlocked = boardNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+            if (unlocked.length === 0) return;
+            const first = unlocked[0];
+            const isSticky = first.type === 'NOTE' && !!first.stickyFillHex;
+            const palette: string[] = isSticky ? [...MIRO_STICKY_PALETTE] : CARD_PALETTE.map((c) => c.hex);
+            const curHex = first.stickyFillHex || first.fillHex || first.borderColorHex || first.colorHex;
+            const nextHex = palette[(Math.max(0, palette.indexOf(curHex)) + 1) % palette.length];
+            pushUndo();
+            const targetIds = new Set(unlocked.map((n) => n.id));
+            const updated = boardNodes.map((n) => {
+              if (!targetIds.has(n.id)) return n;
+              const sticky = n.type === 'NOTE' && !!n.stickyFillHex;
+              return {
+                ...n,
+                colorHex: nextHex,
+                ...(sticky
+                  ? { stickyFillHex: nextHex }
+                  : n.type === 'DIVIDER'
+                    ? { borderColorHex: nextHex }
+                    : n.type === 'TEXT'
+                      ? { textColorHex: nextHex }
+                      : { fillHex: nextHex }),
+                updatedAt: Date.now(),
+              };
+            });
+            const changed = updated.filter((n) => targetIds.has(n.id));
+            const changedMap = new Map(changed.map((n) => [n.id, n]));
+            setActiveNodes(updated);
+            setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
+            setDriveDirtyTick((t) => t + 1);
+            void dbStore.saveNodesBatch(changed);
+            broadcastCurrentBoard(updated);
+          }
         } else if (key === 'q') {
           e.preventDefault();
           clearSession();
@@ -1812,9 +2016,14 @@ export function App() {
           e.preventDefault();
           const conn = boardConnectors.find((c) => c.id === selectedConnectorId);
           if (conn) {
+            pushUndo();
             const next = { ...conn, hasArrowHead: !conn.hasArrowHead };
+            const nextConns = boardConnectors.map((c) => (c.id === conn.id ? next : c));
+            setActiveConnectors(nextConns);
             setAllConnectors((prev) => prev.map((c) => (c.id === conn.id ? next : c)));
+            setDriveDirtyTick((t) => t + 1);
             void dbStore.saveConnector(next);
+            broadcastCurrentBoard(undefined, nextConns);
           }
         } else if (selectedNodeIds.size === 1) {
           e.preventDefault();
@@ -1822,7 +2031,7 @@ export function App() {
           if (single) {
             if (single.type === 'PDF') setFullscreenPdfNodeId(single.id);
             else if (single.type === 'FRAME') void handleOpenSubBoard(single);
-            else setEditingNodeId(single.id);
+            else if (!single.locked) setEditingNodeId(single.id);
           }
         }
         return;
@@ -1901,11 +2110,19 @@ export function App() {
             e.preventDefault();
             const conn = boardConnectors.find((c) => c.id === selectedConnectorId);
             if (conn) {
+              pushUndo();
               const next = { ...conn, hasArrowHead: !conn.hasArrowHead };
+              const nextConns = boardConnectors.map((c) => (c.id === conn.id ? next : c));
+              setActiveConnectors(nextConns);
               setAllConnectors((prev) => prev.map((c) => (c.id === conn.id ? next : c)));
+              setDriveDirtyTick((t) => t + 1);
               void dbStore.saveConnector(next);
+              broadcastCurrentBoard(undefined, nextConns);
             }
           }
+        } else if (e.key === '+') {
+          e.preventDefault();
+          handleZoomStep(1.18);
         } else if (e.key === '!' || e.code === 'Digit1') {
           e.preventDefault();
           fitToScreen();
@@ -2076,7 +2293,9 @@ export function App() {
         setToolMode((cur) => (cur === 'LASER' ? 'SELECT' : 'LASER'));
       } else if (key === 'q') {
         e.preventDefault();
-        setShowFacilitationPopover((v) => !v);
+        const next = !showFacilitationPopover;
+        closeAllToolPopovers();
+        setShowFacilitationPopover(next);
       } else if (key === 'g') {
         e.preventDefault();
         const order: GridStyle[] = ['SQUARE', 'DOT', 'NONE'];
@@ -2110,6 +2329,7 @@ export function App() {
               : Math.min(Math.max(0, single.pdfPageCount - 1), single.pdfPage + 1);
           if (nextPage !== single.pdfPage) {
             const u = { ...single, pdfPage: nextPage, updatedAt: Date.now() };
+            setActiveNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
             setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
             void dbStore.saveNode(u);
           }
@@ -2121,6 +2341,9 @@ export function App() {
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.code === 'Space') setIsSpacePressed(false);
+    };
+    const onWindowBlur = () => {
+      setIsSpacePressed(false);
     };
     const onPaste = (e: ClipboardEvent) => {
       if (isEditableTarget(e.target)) return;
@@ -2136,10 +2359,12 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onWindowBlur);
     window.addEventListener('paste', onPaste);
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
       window.removeEventListener('paste', onPaste);
     };
   }, [
@@ -2251,7 +2476,7 @@ export function App() {
           await dbStore.replaceBoardContent(imported.id, payload.nodes || [], payload.connectors || [], payload.strokes || []);
           await reloadWorkspaceData();
           setShowDriveManager(false);
-          await openDocument(imported.id);
+          await openDocument(imported.id, { boardOverride: imported });
           showToast(`Opened "${imported.title}" from Drive`);
         } catch (err) {
           showToast((err as Error).message);
@@ -2318,7 +2543,7 @@ export function App() {
           const guest = await loginOrRegisterWithProvider({ provider: 'google', email: 'guest@gmail.com', name: 'Guest Collaborator', rememberMe: true });
           setCurrentUser(guest);
           await reloadWorkspaceData();
-          await openDocument(target.id);
+          await openDocument(target.id, { boardOverride: target });
           return true;
         }}
         onBackToLanding={() => navigate({ view: 'landing' })}
@@ -2425,9 +2650,16 @@ export function App() {
           const u = { ...b, trashed, updatedAt: Date.now() };
           await dbStore.saveBoard(u);
           setAllBoards((p) => p.map((x) => (x.id === boardId ? u : x)));
+          if (trashed) {
+            setOpenDocTabIds((prev) => prev.filter((id) => id !== boardId));
+            tabCacheRef.current.delete(boardId);
+          }
         }}
         onDeleteBoardForever={async (boardId) => {
           await dbStore.deleteBoard(boardId);
+          setOpenDocTabIds((prev) => prev.filter((id) => id !== boardId));
+          tabCacheRef.current.delete(boardId);
+          if (activeBoardId === boardId) setActiveBoardId('');
           await reloadWorkspaceData();
         }}
         onImportAtlas={async (file) => {
@@ -2436,7 +2668,7 @@ export function App() {
             const u = { ...imported, ownerId: currentUser.id };
             await dbStore.saveBoard(u);
             await reloadWorkspaceData();
-            await openDocument(u.id);
+            await openDocument(u.id, { boardOverride: u });
           }
         }}
         onClearAllWorkspace={async () => {
@@ -2565,8 +2797,13 @@ export function App() {
                   value={docTitleDraft}
                   onChange={(e) => setDocTitleDraft(e.target.value)}
                   onBlur={async () => {
-                    if (docTitleDraft.trim()) {
-                      const u = { ...activeBoard, title: docTitleDraft.trim(), updatedAt: Date.now() };
+                    if (cancelDocTitleRef.current) {
+                      cancelDocTitleRef.current = false;
+                      return;
+                    }
+                    const nextTitle = docTitleDraft.trim();
+                    if (nextTitle && nextTitle !== activeBoard.title) {
+                      const u = { ...activeBoard, title: nextTitle, updatedAt: Date.now() };
                       await dbStore.saveBoard(u);
                       setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
                     }
@@ -2574,6 +2811,11 @@ export function App() {
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      cancelDocTitleRef.current = true;
+                      setEditingDocTitle(false);
+                    }
                   }}
                   className="px-2 py-0.5 rounded border border-sky-400 bg-transparent text-sm font-bold outline-none"
                 />
@@ -2582,6 +2824,7 @@ export function App() {
                   <button
                     onClick={() => {
                       if (!activeBoard) return;
+                      cancelDocTitleRef.current = false;
                       setDocTitleDraft(activeBoard.title);
                       setEditingDocTitle(true);
                     }}
@@ -2715,7 +2958,7 @@ export function App() {
               </ToolTooltip>
 
               {/* Multi-Tab Switcher (handles 15+ open tabs smoothly without lag) */}
-              {openDocTabIds.length > 1 && (
+              {visibleTabBoards.length > 1 && (
                 <div className="relative">
                   <ToolTooltip label="Switch Open Tabs (15+ supported)" position="bottom" disabled={showTabsOverflow}>
                     <button
@@ -2726,7 +2969,7 @@ export function App() {
                       }}
                       className="px-2 py-1 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] text-[11px] font-semibold flex items-center gap-1"
                     >
-                      <span>{openDocTabIds.length} Tabs</span>
+                      <span>{visibleTabBoards.length} Tabs</span>
                     </button>
                   </ToolTooltip>
                   {showTabsOverflow && (
@@ -2735,15 +2978,13 @@ export function App() {
                       className="absolute left-0 mt-1.5 w-64 max-h-80 overflow-y-auto rounded-xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-1.5 z-50 text-xs space-y-0.5"
                     >
                       <div className="px-2 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
-                        Open Tabs ({openDocTabIds.length})
+                        Open Tabs ({visibleTabBoards.length})
                       </div>
-                      {openDocTabIds.map((tid) => {
-                        const tb = allBoards.find((b) => b.id === tid);
-                        if (!tb) return null;
-                        const active = tid === activeBoardId;
+                      {visibleTabBoards.map((tb) => {
+                        const active = tb.id === activeBoardId;
                         return (
                           <div
-                            key={tid}
+                            key={tb.id}
                             className={`flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 ${
                               active ? 'bg-[#FFF7ED] text-[#AB4200] font-bold' : 'hover:bg-[#FAFBFC]'
                             }`}
@@ -2751,25 +2992,27 @@ export function App() {
                             <button
                               onClick={() => {
                                 setShowTabsOverflow(false);
-                                void openDocument(tid);
+                                void openDocument(tb.id);
                               }}
                               className="flex-1 text-left truncate"
                             >
                               {tb.title}
                             </button>
-                            {openDocTabIds.length > 1 && (
+                            {visibleTabBoards.length > 1 && (
                               <button
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  const nextTabs = openDocTabIds.filter((x) => x !== tid);
+                                  const nextTabs = openDocTabIds.filter((x) => x !== tb.id);
                                   setOpenDocTabIds(nextTabs);
-                                  tabCacheRef.current.delete(tid);
-                                  if (active && nextTabs.length > 0) {
-                                    void openDocument(nextTabs[nextTabs.length - 1]);
+                                  tabCacheRef.current.delete(tb.id);
+                                  const remaining = visibleTabBoards.filter((x) => x.id !== tb.id);
+                                  if (active && remaining.length > 0) {
+                                    void openDocument(remaining[remaining.length - 1].id);
                                   }
                                 }}
                                 className="p-0.5 rounded hover:bg-black/10 text-[#6B7280]"
                                 title="Close tab"
+                                aria-label={`Close ${tb.title} tab`}
                               >
                                 <X className="w-3 h-3" />
                               </button>
@@ -3570,6 +3813,7 @@ export function App() {
             onDeleteStroke={async (strokeId) => {
               pushUndo();
               setActiveStrokes((prev) => prev.filter((s) => s.id !== strokeId));
+              setAllStrokes((prev) => prev.filter((s) => s.id !== strokeId));
               setDriveDirtyTick((t) => t + 1);
               await dbStore.deleteStroke(strokeId);
             }}
@@ -3592,21 +3836,28 @@ export function App() {
             }}
             onUpdateConnector={async (u) => {
               pushUndo();
-              setActiveConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
+              const nextConns = activeConnectors.map((c) => (c.id === u.id ? u : c));
+              setActiveConnectors(nextConns);
+              setAllConnectors((prev) => prev.map((c) => (c.id === u.id ? u : c)));
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(u);
+              broadcastCurrentBoard(undefined, nextConns);
             }}
             onDeleteConnector={async (id) => {
               pushUndo();
-              setActiveConnectors((prev) => prev.filter((c) => c.id !== id));
+              const nextConns = activeConnectors.filter((c) => c.id !== id);
+              setActiveConnectors(nextConns);
+              setAllConnectors((prev) => prev.filter((c) => c.id !== id));
               setDriveDirtyTick((t) => t + 1);
               await dbStore.deleteConnector(id);
               setSelectedConnectorId(null);
+              broadcastCurrentBoard(undefined, nextConns);
             }}
             onMoveNodes={(updater) => setActiveNodes(updater)}
             onPushUndo={pushUndo}
             onCommitNodes={async (updatedBoardNodes) => {
               setActiveNodes(updatedBoardNodes);
+              setAllNodes((prev) => [...prev.filter((n) => n.boardId !== activeBoardId), ...updatedBoardNodes]);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveNodesBatch(updatedBoardNodes);
               broadcastCurrentBoard(updatedBoardNodes);
@@ -3615,6 +3866,7 @@ export function App() {
               if (recordUndo) pushUndo();
               const next = activeNodes.map((n) => (n.id === u.id ? u : n));
               setActiveNodes(next);
+              setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveNode(u);
               broadcastCurrentBoard(next);
@@ -3638,6 +3890,7 @@ export function App() {
               };
               const nextConns = [...boardConnectors, conn];
               setActiveConnectors(nextConns);
+              setAllConnectors((prev) => [...prev, conn]);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
               broadcastCurrentBoard(undefined, nextConns);
@@ -3654,6 +3907,7 @@ export function App() {
                 createdAt: Date.now(),
               };
               setActiveStrokes((prev) => [...prev, stroke]);
+              setAllStrokes((prev) => [...prev, stroke]);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveStroke(stroke);
             }}
@@ -3678,7 +3932,7 @@ export function App() {
               const node = boardNodes.find((n) => n.id === presentationSlideIds[next]);
               if (node) focusOnNode(node, 1.15);
             }}
-            onExitPresentation={() => setPresentationActive(false)}
+            onExitPresentation={handleExitPresentation}
             onDropFiles={(files, worldPos) => void handleFilesAdded(files, worldPos)}
             onDropShape={(shape, worldPos) => {
               closeAllToolPopovers();
@@ -3726,26 +3980,38 @@ export function App() {
               };
               const nextConns = [...boardConnectors, conn];
               setActiveConnectors(nextConns);
+              setAllConnectors((prev) => [...prev, conn]);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
               broadcastCurrentBoard([...boardNodes, created], nextConns);
             }}
             onChangeSelectedColor={async (hex) => {
-              if (selectedNodeIds.size === 0) return;
+              const targets = boardNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+              if (targets.length === 0) return;
               pushUndo();
+              const targetIds = new Set(targets.map((n) => n.id));
               const updated = boardNodes.map((n) => {
-                if (!selectedNodeIds.has(n.id)) return n;
+                if (!targetIds.has(n.id)) return n;
                 const isSticky = n.type === 'NOTE' && !!n.stickyFillHex;
                 return {
                   ...n,
                   colorHex: hex,
-                  ...(isSticky ? { stickyFillHex: hex } : { fillHex: hex }),
+                  ...(isSticky
+                    ? { stickyFillHex: hex }
+                    : n.type === 'DIVIDER'
+                      ? { borderColorHex: hex }
+                      : n.type === 'TEXT'
+                        ? { textColorHex: hex }
+                        : { fillHex: hex }),
                   updatedAt: Date.now(),
                 };
               });
+              const changed = updated.filter((n) => targetIds.has(n.id));
+              const changedMap = new Map(changed.map((n) => [n.id, n]));
               setActiveNodes(updated);
+              setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
               setDriveDirtyTick((t) => t + 1);
-              await dbStore.saveNodesBatch(updated.filter((n) => selectedNodeIds.has(n.id)));
+              await dbStore.saveNodesBatch(changed);
               broadcastCurrentBoard(updated);
             }}
             onAdjustSelectedFontSize={handleAdjustSelectedFontSize}
@@ -3784,16 +4050,78 @@ export function App() {
             <div className="flex items-center gap-1 overflow-x-auto">
               {documentPages.map((pg, idx) => {
                 const active = pg.id === activeBoardId;
-                return (
-                  <button
+                const displayName = idx === 0 && pg.title === rootDocument?.title ? 'Page 1' : pg.title;
+                return editingPageId === pg.id ? (
+                  <input
                     key={pg.id}
-                    onClick={() => void openDocument(pg.id)}
-                    className={`px-3 py-1 rounded-t border-t-2 font-medium shrink-0 ${
+                    autoFocus
+                    value={pageTitleDraft}
+                    onChange={(e) => setPageTitleDraft(e.target.value)}
+                    onBlur={async () => {
+                      if (cancelPageEditRef.current) {
+                        cancelPageEditRef.current = false;
+                        return;
+                      }
+                      const clean = pageTitleDraft.trim();
+                      if (clean && clean !== pg.title) {
+                        const u = { ...pg, title: clean, updatedAt: Date.now() };
+                        await dbStore.saveBoard(u);
+                        setAllBoards((prev) => prev.map((b) => (b.id === u.id ? u : b)));
+                      }
+                      setEditingPageId(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelPageEditRef.current = true;
+                        setEditingPageId(null);
+                      }
+                    }}
+                    className="w-24 px-2 py-0.5 rounded border border-[#2888FA] bg-transparent text-xs font-semibold outline-none"
+                  />
+                ) : (
+                  <div
+                    key={pg.id}
+                    className={`group/page flex items-center gap-1 px-2.5 py-1 rounded-t border-t-2 font-medium shrink-0 ${
                       active ? 'border-[#FA7811] font-bold bg-[#FA7811]/10' : 'border-transparent opacity-70 hover:opacity-100'
                     }`}
                   >
-                    {idx === 0 ? 'Page 1' : pg.title}
-                  </button>
+                    <button
+                      onClick={() => void openDocument(pg.id)}
+                      onDoubleClick={() => {
+                        cancelPageEditRef.current = false;
+                        setPageTitleDraft(displayName);
+                        setEditingPageId(pg.id);
+                      }}
+                      title="Click to switch · Double-click to rename page"
+                      className="truncate max-w-[120px]"
+                    >
+                      {displayName}
+                    </button>
+                    {idx > 0 && documentPages.length > 1 && (
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await dbStore.deleteBoard(pg.id);
+                          setOpenDocTabIds((prev) => prev.filter((id) => id !== pg.id));
+                          tabCacheRef.current.delete(pg.id);
+                          setAllBoards((prev) => prev.filter((b) => b.id !== pg.id));
+                          if (active) {
+                            const fallback = documentPages[idx - 1] ?? documentPages[0];
+                            if (fallback && fallback.id !== pg.id) {
+                              await openDocument(fallback.id, { boardOverride: fallback });
+                            }
+                          }
+                        }}
+                        className="opacity-0 group-hover/page:opacity-80 hover:opacity-100 p-0.5 rounded hover:bg-black/10"
+                        title="Delete page"
+                        aria-label={`Delete ${displayName}`}
+                      >
+                        <X className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
             </div>
@@ -3916,7 +4244,11 @@ export function App() {
             showToast('Shareable link copied');
           }}
           onCopyJoinCode={() => {
-            void navigator.clipboard?.writeText(rootDocument.joinCode || '123-456');
+            if (!rootDocument.joinCode) {
+              showToast('No Join ID generated yet');
+              return;
+            }
+            void navigator.clipboard?.writeText(rootDocument.joinCode);
             showToast('Join ID copied');
           }}
           onSaveToDrive={async () => {
@@ -3928,12 +4260,17 @@ export function App() {
 
       {/* Board Notes Slide-Out Sheet (Miro Notes) */}
       {showBoardNotes && activeBoard && (
-        <div className="fixed right-4 top-24 z-40 w-80 rounded-2xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-4 flex flex-col gap-3">
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`fixed right-4 top-24 z-40 w-80 rounded-2xl border shadow-2xl p-4 flex flex-col gap-3 ${
+            darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+          }`}
+        >
           <div className="flex items-center justify-between">
             <span className="font-bold text-sm flex items-center gap-1.5">
               <FileText className="w-4 h-4 text-[#635DFF]" /> Board Notes
             </span>
-            <button onClick={() => setShowBoardNotes(false)}>
+            <button onClick={() => setShowBoardNotes(false)} aria-label="Close Board Notes">
               <X className="w-4 h-4 text-[#6B7280]" />
             </button>
           </div>
@@ -3942,16 +4279,20 @@ export function App() {
             value={boardNotesDraft}
             onChange={(e) => setBoardNotesDraft(e.target.value)}
             placeholder="Write meeting agenda, facilitation notes, or action items..."
-            className="w-full rounded-xl border border-[#CED4DB] p-2.5 text-xs outline-none focus:border-[#635DFF] resize-none"
+            className={`w-full rounded-xl border p-2.5 text-xs outline-none focus:border-[#635DFF] resize-none ${
+              darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-white border-[#CED4DB] text-[#282C33]'
+            }`}
           />
           <button
             onClick={async () => {
-              const u = { ...activeBoard, boardNotes: boardNotesDraft, updatedAt: Date.now() };
+              const latestBoard = allBoardsRef.current.find((b) => b.id === activeBoard.id) ?? activeBoard;
+              const u = { ...latestBoard, boardNotes: boardNotesDraft, updatedAt: Date.now() };
               await dbStore.saveBoard(u);
               setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
+              setDriveDirtyTick((t) => t + 1);
               showToast('Board notes saved');
             }}
-            className="py-1.5 rounded-lg bg-[#282C33] text-white text-xs font-semibold"
+            className="py-1.5 rounded-lg bg-[#282C33] text-white text-xs font-semibold hover:bg-[#1a1d22]"
           >
             Save Notes
           </button>
@@ -4033,9 +4374,12 @@ export function App() {
           darkTheme={darkTheme}
           onSave={async (u) => {
             pushUndo();
-            setActiveNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            const next = activeNodes.map((n) => (n.id === u.id ? u : n));
+            setActiveNodes(next);
+            setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
             setDriveDirtyTick((t) => t + 1);
             await dbStore.saveNode(u);
+            broadcastCurrentBoard(next);
           }}
           onClose={() => setEditingNodeId(null)}
         />
@@ -4050,6 +4394,7 @@ export function App() {
             if (!cur) return;
             const u = { ...cur, pdfPage: page, updatedAt: Date.now() };
             setActiveNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
+            setAllNodes((prev) => prev.map((n) => (n.id === u.id ? u : n)));
             await dbStore.saveNode(u);
           }}
           onClose={() => setFullscreenPdfNodeId(null)}
@@ -4130,7 +4475,7 @@ export function App() {
             const u = { ...imported, ownerId: currentUser.id };
             await dbStore.saveBoard(u);
             await reloadWorkspaceData();
-            await openDocument(u.id);
+            await openDocument(u.id, { boardOverride: u });
           }}
           onExportPng={async () => {
             const blob = await exportBoardAsPng(activeBoard, boardNodes, boardConnectors, boardStrokes, darkTheme);

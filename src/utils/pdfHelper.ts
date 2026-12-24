@@ -8,9 +8,11 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 export async function getPdfPageCountFromBlob(blob: Blob): Promise<number> {
   const buf = await blob.arrayBuffer();
   const doc = await pdfjsLib.getDocument({ data: buf }).promise;
-  const count = doc.numPages;
-  await doc.destroy();
-  return count;
+  try {
+    return doc.numPages;
+  } finally {
+    await doc.destroy();
+  }
 }
 
 export async function renderPdfPageToDataUrl(
@@ -20,15 +22,24 @@ export async function renderPdfPageToDataUrl(
 ): Promise<string> {
   const buf = await blob.arrayBuffer();
   const doc = await pdfjsLib.getDocument({ data: buf }).promise;
-  const pageNum = Math.min(Math.max(1, pageIndexZeroBased + 1), doc.numPages);
-  const page = await doc.getPage(pageNum);
-  const viewport = page.getViewport({ scale });
-  const canvas = document.createElement('canvas');
-  canvas.width = viewport.width;
-  canvas.height = viewport.height;
-  const ctx = canvas.getContext('2d')!;
-  await page.render({ canvas, canvasContext: ctx, viewport }).promise;
-  const url = canvas.toDataURL('image/png');
-  await doc.destroy();
-  return url;
+  try {
+    const pageNum = Math.min(Math.max(1, pageIndexZeroBased + 1), doc.numPages);
+    const page = await doc.getPage(pageNum);
+    try {
+      const viewport = page.getViewport({ scale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.ceil(viewport.width));
+      canvas.height = Math.max(1, Math.ceil(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Could not initialize 2D canvas context for PDF render.');
+      }
+      await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+      return canvas.toDataURL('image/png');
+    } finally {
+      page.cleanup();
+    }
+  } finally {
+    await doc.destroy();
+  }
 }

@@ -14,7 +14,6 @@ import {
   Pause,
   Play,
   RotateCcw,
-  Sparkles,
   Square,
 } from 'lucide-react';
 import { dbStore } from '../storage/indexedDb';
@@ -22,6 +21,21 @@ import { renderPdfPageToDataUrl } from '../utils/pdfHelper';
 import { highlightCode } from '../utils/syntaxHighlight';
 import { CanvasNode, PortSide } from '../types';
 import { portWorldPosition } from '../utils/transformEngine';
+
+export type ResizeCorner = 'NW' | 'NE' | 'SW' | 'SE';
+
+const isDarkHex = (hex?: string): boolean => {
+  if (!hex || !hex.startsWith('#')) return false;
+  const raw = hex.slice(1);
+  const full = raw.length === 3 ? raw.split('').map((c) => c + c).join('') : raw;
+  if (full.length !== 6) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  if ([r, g, b].some((n) => Number.isNaN(n))) return false;
+  const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luma < 0.45;
+};
 
 interface NodeCardProps {
   node: CanvasNode;
@@ -39,7 +53,7 @@ interface NodeCardProps {
   onVoteNode?: (id: string) => void;
   onSelect: (id: string, additive: boolean) => void;
   onDragStartNode: (id: string, e: React.PointerEvent) => void;
-  onResizeStartNode: (id: string, e: React.PointerEvent) => void;
+  onResizeStartNode: (id: string, corner: ResizeCorner, e: React.PointerEvent) => void;
   onRotateStartNode?: (id: string, e: React.PointerEvent) => void;
   onStartConnect: (nodeId: string, port: PortSide, worldStart: { x: number; y: number }, e: React.PointerEvent) => void;
   onUpdateNode: (updated: CanvasNode, recordUndo?: boolean) => void;
@@ -88,11 +102,28 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   const [inlineBody, setInlineBody] = useState(node.content);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const longPressTimer = useRef<number | null>(null);
+  const cancelEditRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (longPressTimer.current) {
+        clearTimeout(longPressTimer.current);
+        longPressTimer.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     let revokedUrl: string | null = null;
     let cancelled = false;
-    if (!node.mediaId) return;
+    if (!node.mediaId) {
+      setImageUrl(null);
+      setPdfPreviewUrl(null);
+      setAudioUrl(null);
+      setIsPlayingAudio(false);
+      setAudioProgress(0);
+      return;
+    }
 
     (async () => {
       const rec = await dbStore.getMedia(node.mediaId!);
@@ -129,8 +160,10 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       audio.pause();
       setIsPlayingAudio(false);
     } else {
-      audio.play().catch(() => {});
-      setIsPlayingAudio(true);
+      audio
+        .play()
+        .then(() => setIsPlayingAudio(true))
+        .catch(() => setIsPlayingAudio(false));
     }
   };
 
@@ -176,16 +209,20 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             : '#DCE2EC';
 
   const textPrimary = isSticky
-    ? node.stickyFillHex === '#334155' || node.stickyFillHex === '#0B0B0D' || node.stickyFillHex === '#000000'
+    ? isDarkHex(node.stickyFillHex)
       ? 'text-white'
       : 'text-slate-900'
-    : node.type === 'SHAPE' || isFrameNode
-      ? darkTheme && isFrameNode
-        ? 'text-slate-100'
+    : node.type === 'SHAPE'
+      ? isDarkHex(shapeFill)
+        ? 'text-white'
         : 'text-slate-900'
-      : darkTheme
-        ? 'text-slate-100'
-        : 'text-slate-900';
+      : isFrameNode
+        ? darkTheme
+          ? 'text-slate-100'
+          : 'text-slate-900'
+        : darkTheme
+          ? 'text-slate-100'
+          : 'text-slate-900';
   const textSecondary = darkTheme ? 'text-slate-400' : 'text-slate-500';
   const isCircle = node.type === 'SHAPE' && node.shapeKind === 'CIRCLE';
   const isCustomVectorShape = node.type === 'SHAPE';
@@ -201,19 +238,19 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       }}
       className={`absolute top-0 left-0 select-none group ${passThrough ? 'pointer-events-none' : ''}`}
       onPointerDown={(e) => {
-        if (inlineEditing) return;
         if (e.button === 2) {
           // Allow right-click drag anywhere over cards/frames to bubble up and move the board
           return;
         }
         if (e.button !== 0) return;
         e.stopPropagation();
+        if (inlineEditing) return;
         if (connectToolActive && !isDivider) {
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-          const rx = (e.clientX - rect.left) / Math.max(0.05, zoom);
-          const ry = (e.clientY - rect.top) / Math.max(0.05, zoom);
-          const wx = node.x + rx;
-          const wy = node.y + ry;
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          const wx = node.x + node.width / 2 + (e.clientX - cx) / Math.max(0.05, zoom);
+          const wy = node.y + node.height / 2 + (e.clientY - cy) / Math.max(0.05, zoom);
           const ports: PortSide[] = ['TOP', 'RIGHT', 'BOTTOM', 'LEFT'];
           const nearest = ports.reduce((best, p) => {
             const bp = portWorldPosition(node, best);
@@ -225,6 +262,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         }
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
         if (!node.locked) onDragStartNode(node.id, e);
+        if (longPressTimer.current) clearTimeout(longPressTimer.current);
         longPressTimer.current = window.setTimeout(() => {
           onSpotlightToggle(node.id);
         }, 650);
@@ -242,13 +280,21 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           longPressTimer.current = null;
         }
       }}
+      onPointerCancel={() => {
+        if (longPressTimer.current) {
+          clearTimeout(longPressTimer.current);
+          longPressTimer.current = null;
+        }
+      }}
       onDoubleClick={(e) => {
         e.stopPropagation();
         if (node.type === 'FRAME') onOpenSubBoard(node);
         else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
+        else if (node.locked) return;
         else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
           const isPlaceholderTitle = node.title === 'Type something' || node.title === 'Double-click to edit sticky note';
           const isPlaceholderBody = node.content === 'Double-click to edit sticky note';
+          cancelEditRef.current = false;
           setInlineTitle(isPlaceholderTitle ? '' : node.title);
           setInlineBody(isPlaceholderBody ? '' : node.content);
           setInlineEditing(true);
@@ -282,15 +328,19 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       )}
 
       {/* Divider Rendering */}
-      {isDivider && (
-        <div className="w-full h-full flex items-center justify-center">
-          {node.dividerOrientation === 'VERTICAL' ? (
-            <div style={{ backgroundColor: node.borderColorHex || '#334155' }} className="w-[2.5px] h-full rounded-full" />
-          ) : (
-            <div style={{ backgroundColor: node.borderColorHex || '#334155' }} className="h-[2.5px] w-full rounded-full" />
-          )}
-        </div>
-      )}
+      {isDivider && (() => {
+        const dividerColor =
+          node.borderColorHex || (node.colorHex && node.colorHex !== '#2888FA' ? node.colorHex : '#334155');
+        return (
+          <div className="w-full h-full flex items-center justify-center">
+            {node.dividerOrientation === 'VERTICAL' ? (
+              <div style={{ backgroundColor: dividerColor }} className="w-[2.5px] h-full rounded-full" />
+            ) : (
+              <div style={{ backgroundColor: dividerColor }} className="h-[2.5px] w-full rounded-full" />
+            )}
+          </div>
+        );
+      })()}
 
       {/* Main Card Surface */}
       {!isDivider && (
@@ -564,6 +614,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 {backlinksCount > 0 && <span className="text-[10px]">🔗{backlinksCount}</span>}
                 {node.type === 'FRAME' ? (
                   <button
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenSubBoard(node);
@@ -575,6 +626,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   </button>
                 ) : (
                   <button
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onOpenEditor(node.id);
@@ -617,12 +669,20 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
                         e.preventDefault();
-                        (e.target as HTMLTextAreaElement).blur();
+                        cancelEditRef.current = true;
+                        setInlineTitle(node.title);
+                        setInlineEditing(false);
                       }
                     }}
                     onBlur={() => {
+                      if (cancelEditRef.current) {
+                        cancelEditRef.current = false;
+                        return;
+                      }
                       setInlineEditing(false);
-                      onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
+                      if (inlineTitle !== node.title) {
+                        onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
+                      }
                     }}
                     className="w-full h-full bg-white/95 text-slate-900 rounded px-2 py-1 outline-none border border-[#2888FA] resize-none"
                   />
@@ -648,21 +708,31 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     onKeyDown={(e) => {
                       if (e.key === 'Escape') {
                         e.preventDefault();
-                        (e.target as HTMLTextAreaElement).blur();
+                        cancelEditRef.current = true;
+                        setInlineTitle(node.title);
+                        setInlineBody(node.content);
+                        setInlineEditing(false);
                       }
                     }}
                     onBlur={() => {
+                      if (cancelEditRef.current) {
+                        cancelEditRef.current = false;
+                        return;
+                      }
                       setInlineEditing(false);
                       const clean = inlineBody.trim();
-                      onUpdateNode(
-                        {
-                          ...node,
-                          title: clean || 'Double-click to edit sticky note',
-                          content: clean || 'Double-click to edit sticky note',
-                          updatedAt: Date.now(),
-                        },
-                        true,
-                      );
+                      const nextText = clean || 'Double-click to edit sticky note';
+                      if (nextText !== node.content || nextText !== node.title) {
+                        onUpdateNode(
+                          {
+                            ...node,
+                            title: nextText,
+                            content: nextText,
+                            updatedAt: Date.now(),
+                          },
+                          true,
+                        );
+                      }
                     }}
                     style={{ fontSize: `${(node.fontSize ?? 14) * uiScale}px` }}
                     className="w-full h-full bg-transparent text-inherit font-medium text-center outline-none ring-1 ring-[#2888FA]/60 rounded p-1 resize-none"
@@ -681,28 +751,72 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             {node.type === 'NOTE' && !isSticky && (
               <div className="flex flex-col h-full gap-1.5 overflow-hidden">
                 {node.content && (
-                  <p className="whitespace-pre-wrap leading-snug line-clamp-5 opacity-90">
-                    {node.content}
-                  </p>
+                  <div className="leading-snug line-clamp-5 opacity-90 space-y-0.5">
+                    {node.content.split(/\r?\n/).map((line, idx) => {
+                      const mdCheck = line.match(/^\s*[-*]\s+\[([ xX])\]\s+(.*)$/);
+                      if (mdCheck) {
+                        const checked = mdCheck[1].toLowerCase() === 'x';
+                        return (
+                          <button
+                            key={idx}
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (node.locked) return;
+                              const lines = node.content.split(/\r?\n/);
+                              lines[idx] = line.replace(
+                                /^(\s*[-*]\s+\[)[ xX](\])/,
+                                `$1${checked ? ' ' : 'x'}$2`,
+                              );
+                              onUpdateNode({ ...node, content: lines.join('\n'), updatedAt: Date.now() }, true);
+                            }}
+                            className="flex items-center gap-1.5 text-left hover:opacity-80 w-full"
+                          >
+                            {checked ? (
+                              <CheckSquare className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            ) : (
+                              <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            )}
+                            <span className={`truncate ${checked ? 'line-through opacity-55' : ''}`}>
+                              {mdCheck[2]}
+                            </span>
+                          </button>
+                        );
+                      }
+                      return (
+                        <p key={idx} className="whitespace-pre-wrap">
+                          {line}
+                        </p>
+                      );
+                    })}
+                  </div>
                 )}
                 {node.checklist.length > 0 && (
                   <div className="flex flex-col gap-1 overflow-hidden">
                     {node.checklist.slice(0, 4).map((item) => (
                       <button
                         key={item.id}
+                        type="button"
+                        onPointerDown={(e) => e.stopPropagation()}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onUpdateNode({
-                            ...node,
-                            checklist: node.checklist.map((c) =>
-                              c.id === item.id ? { ...c, checked: !c.checked } : c
-                            ),
-                          });
+                          if (node.locked) return;
+                          onUpdateNode(
+                            {
+                              ...node,
+                              checklist: node.checklist.map((c) =>
+                                c.id === item.id ? { ...c, checked: !c.checked } : c
+                              ),
+                              updatedAt: Date.now(),
+                            },
+                            true,
+                          );
                         }}
                         className="flex items-center gap-1.5 text-left hover:opacity-80"
                       >
                         {item.checked ? (
-                          <CheckSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <CheckSquare className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                         ) : (
                           <Square className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                         )}
@@ -767,6 +881,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 </div>
                 <div className="flex items-center justify-between text-[11px]">
                   <button
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (node.pdfPage > 0) onUpdateNode({ ...node, pdfPage: node.pdfPage - 1 }, false);
@@ -779,6 +894,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     Page {node.pdfPage + 1} / {Math.max(1, node.pdfPageCount)}
                   </span>
                   <button
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       if (node.pdfPage + 1 < node.pdfPageCount) {
@@ -801,19 +917,21 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   </span>
                   <div className="flex items-center gap-2">
                     <button
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         onCopyText(node.content);
                       }}
                       className="p-0.5 rounded hover:bg-slate-500/25"
                       title="Copy code"
+                      aria-label="Copy code"
                     >
                       <Copy className="w-3.5 h-3.5" />
                     </button>
                   </div>
                 </div>
                 <pre className="flex-1 min-h-0 rounded-md bg-[#16181D] p-2 font-mono text-[10.5px] leading-relaxed overflow-auto text-left">
-                  <code>{highlightCode(node.content)}</code>
+                  <code>{highlightCode(node.content, node.codeLanguage)}</code>
                 </pre>
               </div>
             )}
@@ -835,6 +953,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   />
                 )}
                 <button
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={togglePlayAudio}
                   style={{ backgroundColor: node.colorHex }}
                   className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 shadow"
@@ -882,6 +1001,10 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setInlineTitle(e.target.value)}
                     onBlur={() => {
+                      if (cancelEditRef.current) {
+                        cancelEditRef.current = false;
+                        return;
+                      }
                       setInlineEditing(false);
                       if (inlineTitle !== node.title) {
                         onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
@@ -889,7 +1012,12 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      if (e.key === 'Escape') setInlineEditing(false);
+                      if (e.key === 'Escape') {
+                        e.preventDefault();
+                        cancelEditRef.current = true;
+                        setInlineTitle(node.title);
+                        setInlineEditing(false);
+                      }
                     }}
                     className="w-full text-center bg-transparent text-inherit rounded px-1.5 py-0.5 outline-none ring-1 ring-[#2888FA]/60"
                   />
@@ -904,19 +1032,21 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               return (
                 <div className="flex flex-col justify-between h-full relative">
                   {ck === 'SWIMLANE' || ck === 'MULTILANE_POOL' ? (
-                    <div className="flex-1 border border-[#CBD5E1] rounded overflow-hidden flex flex-col text-[10px]">
+                    <div className={`flex-1 border ${darkTheme ? 'border-slate-600' : 'border-[#CBD5E1]'} rounded overflow-hidden flex flex-col text-[10px]`}>
                       {['Lane 1 · Intake', 'Lane 2 · Process', ...(ck === 'MULTILANE_POOL' ? ['Lane 3 · QA & Ship'] : [])].map((ln, idx) => (
-                        <div key={ln} className={`flex-1 flex items-center px-2 ${idx > 0 ? 'border-t border-[#CBD5E1]' : ''}`}>
-                          <span className="font-semibold text-[#475569]">{ln}</span>
+                        <div key={ln} className={`flex-1 flex items-center px-2 ${idx > 0 ? `border-t ${darkTheme ? 'border-slate-600' : 'border-[#CBD5E1]'}` : ''}`}>
+                          <span className={`font-semibold ${darkTheme ? 'text-slate-300' : 'text-[#475569]'}`}>{ln}</span>
                         </div>
                       ))}
                     </div>
                   ) : ck === 'TABLE' || ck === 'DYNAMIC_TABLE' ? (
-                    <div className="flex-1 border border-[#CBD5E1] rounded overflow-hidden grid grid-cols-3 grid-rows-3 text-[10px]">
+                    <div className={`flex-1 border ${darkTheme ? 'border-slate-600 text-slate-200' : 'border-[#CBD5E1] text-slate-900'} rounded overflow-hidden grid grid-cols-3 grid-rows-3 text-[10px]`}>
                       {['Item', 'Owner', 'Status', 'Task A', 'Design', 'Active', 'Task B', 'Eng', 'Review'].map((cell, idx) => (
                         <div
                           key={idx}
-                          className={`px-2 py-1 border-[#E2E8F0] border-r border-b truncate ${idx < 3 ? 'bg-[#F8FAFC] font-bold' : ''}`}
+                          className={`px-2 py-1 ${darkTheme ? 'border-slate-700' : 'border-[#E2E8F0]'} border-r border-b truncate ${
+                            idx < 3 ? (darkTheme ? 'bg-slate-800 font-bold text-slate-100' : 'bg-[#F8FAFC] font-bold text-slate-900') : ''
+                          }`}
                         >
                           {cell}
                         </div>
@@ -925,7 +1055,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   ) : ck === 'TIMELINE' ? (
                     <div className="flex-1 flex flex-col justify-center px-3">
                       <div className="relative h-1 bg-[#2888FA]/30 rounded-full my-3">
-                        <div className="absolute inset-x-0 -top-1.5 flex justify-between text-[10px] font-bold text-[#1E293B]">
+                        <div className={`absolute inset-x-0 -top-1.5 flex justify-between text-[10px] font-bold ${darkTheme ? 'text-slate-200' : 'text-[#1E293B]'}`}>
                           {['Q1', 'Q2', 'Q3', 'Q4'].map((q) => (
                             <span key={q} className="flex flex-col items-center gap-1">
                               <span className="w-3.5 h-3.5 rounded-full bg-[#2888FA] border-2 border-white shadow" />
@@ -936,7 +1066,9 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                       </div>
                     </div>
                   ) : ck === 'TEXTPAD' ? (
-                    <div className="flex-1 rounded bg-[#FFFBEB] border border-[#FDE68A] p-2.5 text-[11px] text-[#374151] whitespace-pre-wrap">
+                    <div className={`flex-1 rounded border p-2.5 text-[11px] whitespace-pre-wrap ${
+                      darkTheme ? 'bg-amber-950/35 border-amber-700/50 text-amber-100' : 'bg-[#FFFBEB] border-[#FDE68A] text-[#374151]'
+                    }`}>
                       {node.content || '• Meeting notes & key takeaways\n• Action items\n• Decisions'}
                     </div>
                   ) : (
@@ -984,7 +1116,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             e.stopPropagation();
             if (votingActive && onVoteNode) onVoteNode(node.id);
           }}
-          className={`absolute -top-2.5 -right-2.5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-md border flex items-center gap-1 z-30 transition-transform ${
+          className={`absolute -top-3 right-5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-md border flex items-center gap-1 z-30 transition-transform ${
             votingActive ? 'hover:scale-110 cursor-pointer' : 'cursor-default'
           } ${
             (node.votes ?? 0) > 0
@@ -998,28 +1130,55 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         </button>
       )}
 
-      {/* Lucidchart 4 Corner Resize Handles + Rotation Handle (image9.png / image10.png) */}
-      {isSelected && !presentationActive && (
+      {/* Lucidchart 4 Corner Resize Handles + Rotation Handle */}
+      {isSelected && !presentationActive && !node.locked && (
         <>
           <div
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.stopPropagation();
-              onResizeStartNode(node.id, e);
+              onResizeStartNode(node.id, 'SE', e);
             }}
             className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nwse-resize shadow-xs z-20"
             title="Drag to resize"
           />
-          <div className="pointer-events-none absolute -top-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] z-20" />
-          <div className="pointer-events-none absolute -top-1.5 -right-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] z-20" />
-          <div className="pointer-events-none absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] z-20" />
+          <div
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              onResizeStartNode(node.id, 'NW', e);
+            }}
+            className="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nwse-resize shadow-xs z-20"
+            title="Drag to resize"
+          />
+          <div
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              onResizeStartNode(node.id, 'NE', e);
+            }}
+            className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nesw-resize shadow-xs z-20"
+            title="Drag to resize"
+          />
+          <div
+            onPointerDown={(e) => {
+              if (e.button !== 0) return;
+              e.stopPropagation();
+              onResizeStartNode(node.id, 'SW', e);
+            }}
+            className="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nesw-resize shadow-xs z-20"
+            title="Drag to resize"
+          />
           {onRotateStartNode && (
             <button
               onPointerDown={(e) => {
+                if (e.button !== 0) return;
                 e.stopPropagation();
                 onRotateStartNode(node.id, e);
               }}
-              className="absolute -top-5 -left-5 w-4 h-4 rounded-full bg-white/90 hover:bg-[#EFF6FF] text-[#2888FA] flex items-center justify-center cursor-grab z-20"
+              className="absolute -top-6 -left-6 w-4 h-4 rounded-full bg-white/95 hover:bg-[#EFF6FF] text-[#2888FA] flex items-center justify-center cursor-grab shadow-xs z-20"
               title="Drag to rotate"
+              aria-label="Drag to rotate"
             >
               <RotateCcw className="w-3 h-3" />
             </button>

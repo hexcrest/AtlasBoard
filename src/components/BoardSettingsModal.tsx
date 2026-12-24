@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Grid, Moon, Settings, Sliders, Sun, Users, X } from 'lucide-react';
 import { ConnectorStyle, GridStyle } from '../types';
 import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
@@ -17,6 +17,14 @@ interface BoardSettingsModalProps {
   onClose: () => void;
 }
 
+const CONNECTOR_STYLE_OPTIONS: Array<{ style: ConnectorStyle; label: string }> = [
+  { style: 'BEZIER', label: 'Curved' },
+  { style: 'ORTHOGONAL', label: 'Elbow' },
+  { style: 'STRAIGHT', label: 'Straight' },
+  { style: 'CYCLICAL', label: 'Cyclical' },
+  { style: 'SKETCH', label: 'Sketch' },
+];
+
 export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
   gridStyle,
   snapToGrid,
@@ -30,25 +38,47 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
   onChangeDefaultConnectorStyle,
   onClose,
 }) => {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
+  const cardBg = darkTheme ? 'bg-[#23252A] text-slate-100 border border-[#3F424B]' : 'bg-white text-[#282C33]';
+  const labelText = darkTheme ? 'text-slate-300' : 'text-[#4B5563]';
+  const inactiveBtn = darkTheme
+    ? 'border-[#3F424B] bg-[#1E1F22] text-slate-200 hover:bg-[#2B2D31]'
+    : 'border-[#DFE3E8] bg-[#FAFBFC] hover:bg-[#F2F3F5] text-[#282C33]';
+  const dividerBorder = darkTheme ? 'border-[#3F424B]' : 'border-[#F2F3F5]';
+
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white text-[#282C33] rounded-2xl max-w-md w-full p-6 shadow-2xl flex flex-col gap-5"
+        className={`${cardBg} rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl flex flex-col gap-5`}
       >
-        <div className="flex items-center justify-between border-b border-[#F2F3F5] pb-3">
+        <div className={`flex items-center justify-between border-b ${dividerBorder} pb-3`}>
           <div className="flex items-center gap-2">
             <Settings className="w-5 h-5 text-[#FA7811]" />
             <h3 className="font-bold text-base">Board Settings</h3>
           </div>
-          <button onClick={onClose} className="p-1 rounded hover:bg-[#F2F3F5]">
-            <X className="w-4 h-4 text-[#6B7280]" />
+          <button
+            onClick={onClose}
+            aria-label="Close Board Settings"
+            className={`p-1 rounded ${darkTheme ? 'hover:bg-[#3F424B]' : 'hover:bg-[#F2F3F5]'}`}
+          >
+            <X className="w-4 h-4 opacity-70" />
           </button>
         </div>
 
         {/* Canvas Grid Style */}
         <div className="space-y-2">
-          <label className="text-xs font-bold text-[#4B5563] flex items-center gap-1.5">
+          <label className={`text-xs font-bold ${labelText} flex items-center gap-1.5`}>
             <Grid className="w-3.5 h-3.5 text-[#2888FA]" /> Canvas Grid
           </label>
           <div className="grid grid-cols-3 gap-2 text-xs">
@@ -57,9 +87,7 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
                 key={g}
                 onClick={() => onChangeGridStyle(g)}
                 className={`py-2 px-3 rounded-lg border font-semibold transition-colors ${
-                  gridStyle === g
-                    ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
-                    : 'border-[#DFE3E8] bg-[#FAFBFC] hover:bg-[#F2F3F5]'
+                  gridStyle === g ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : inactiveBtn
                 }`}
               >
                 {g === 'SQUARE' ? 'Square' : g === 'DOT' ? 'Dot' : 'None'}
@@ -70,14 +98,14 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
 
         {/* Canvas Theme */}
         <div className="space-y-2">
-          <label className="text-xs font-bold text-[#4B5563] flex items-center gap-1.5">
+          <label className={`text-xs font-bold ${labelText} flex items-center gap-1.5`}>
             <Sliders className="w-3.5 h-3.5 text-[#635DFF]" /> Appearance
           </label>
           <div className="grid grid-cols-2 gap-2 text-xs">
             <button
               onClick={() => darkTheme && onToggleDarkTheme()}
               className={`py-2 px-3 rounded-lg border font-semibold flex items-center justify-center gap-1.5 ${
-                !darkTheme ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+                !darkTheme ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : inactiveBtn
               }`}
             >
               <Sun className="w-3.5 h-3.5" /> Light Paper
@@ -85,7 +113,7 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
             <button
               onClick={() => !darkTheme && onToggleDarkTheme()}
               className={`py-2 px-3 rounded-lg border font-semibold flex items-center justify-center gap-1.5 ${
-                darkTheme ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+                darkTheme ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : inactiveBtn
               }`}
             >
               <Moon className="w-3.5 h-3.5" /> Dark Canvas
@@ -93,29 +121,29 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
           </div>
         </div>
 
-        {/* Default Connector Shape (SVG visual shapes) */}
+        {/* Default Connector Shape */}
         <div className="space-y-2">
-          <label className="text-xs font-bold text-[#4B5563]">Default Connector Shape</label>
-          <div className="grid grid-cols-4 gap-2">
-            {(['BEZIER', 'ORTHOGONAL', 'STRAIGHT', 'SKETCH'] as ConnectorStyle[]).map((st) => (
+          <label className={`text-xs font-bold ${labelText}`}>Default Connector Shape</label>
+          <div className="grid grid-cols-5 gap-1.5">
+            {CONNECTOR_STYLE_OPTIONS.map(({ style: st, label }) => (
               <button
                 key={st}
                 onClick={() => onChangeDefaultConnectorStyle(st)}
-                className={`py-2 rounded-lg border flex items-center justify-center ${
-                  defaultConnectorStyle === st
-                    ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
-                    : 'border-[#DFE3E8] bg-[#FAFBFC] hover:bg-[#F2F3F5] text-[#282C33]'
+                aria-label={`${label} connector`}
+                className={`py-2 px-1 rounded-lg border flex flex-col items-center justify-center gap-1 ${
+                  defaultConnectorStyle === st ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]' : inactiveBtn
                 }`}
-                title={st[0] + st.slice(1).toLowerCase()}
+                title={label}
               >
-                <ConnectorLineShapeIcon style={st} className="w-8 h-5" />
+                <ConnectorLineShapeIcon style={st} className="w-7 h-4" />
+                <span className="text-[10px] font-medium leading-none">{label}</span>
               </button>
             ))}
           </div>
         </div>
 
         {/* Snap & Online Cursors Toggles */}
-        <div className="space-y-2.5 pt-1 border-t border-[#F2F3F5] text-xs">
+        <div className={`space-y-2.5 pt-2 border-t ${dividerBorder} text-xs`}>
           <label className="flex items-center justify-between cursor-pointer py-1">
             <span className="font-semibold">Snap Cards &amp; Shapes to Grid</span>
             <input
@@ -141,7 +169,9 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
         <div className="flex justify-end pt-1">
           <button
             onClick={onClose}
-            className="px-4 py-2 rounded-lg bg-[#282C33] hover:bg-[#1a1d22] text-white text-xs font-semibold"
+            className={`px-4 py-2 rounded-lg text-xs font-semibold ${
+              darkTheme ? 'bg-[#FA7811] hover:bg-[#EB5A00] text-white' : 'bg-[#282C33] hover:bg-[#1a1d22] text-white'
+            }`}
           >
             Done
           </button>

@@ -127,8 +127,10 @@ export class CollabRoomSession {
   readonly userName: string;
   readonly userColor: string;
   private channel: RealtimeChannel | null = null;
+  private supabaseClient: ReturnType<typeof getSupabaseClient> = null;
   private broadcastChannel: BroadcastChannel | null = null;
   private remoteCursors = new Map<string, RemoteCursor>();
+  private localPeers = new Set<string>();
   private callbacks: CollabCallbacks;
   private pruneTimer: number | null = null;
   private mode: 'supabase' | 'local-tab' = 'local-tab';
@@ -155,6 +157,7 @@ export class CollabRoomSession {
     const supabase = getSupabaseClient();
     if (supabase) {
       this.mode = 'supabase';
+      this.supabaseClient = supabase;
       const channel = supabase.channel(`atlasboard:${this.boardId}`, {
         config: { presence: { key: this.clientId } },
       });
@@ -166,29 +169,29 @@ export class CollabRoomSession {
           this.callbacks.onPeerCountChange(Math.max(1, count));
         })
         .on('broadcast', { event: 'cursor' }, ({ payload }) => {
-          const msg = payload as RemoteCursor;
+          const msg = payload as RemoteCursor | null | undefined;
           if (!msg || msg.clientId === this.clientId) return;
           this.remoteCursors.set(msg.clientId, { ...msg, updatedAt: Date.now() });
           this.emitCursors();
         })
         .on('broadcast', { event: 'reaction' }, ({ payload }) => {
-          const ev = payload as EmojiReactionEvent & { senderId?: string };
-          if (ev.senderId === this.clientId) return;
+          const ev = payload as (EmojiReactionEvent & { senderId?: string }) | null | undefined;
+          if (!ev || ev.senderId === this.clientId) return;
           this.callbacks.onReaction(ev);
         })
         .on('broadcast', { event: 'timer' }, ({ payload }) => {
-          const msg = payload as CollabTimerState & { senderId?: string };
-          if (msg.senderId === this.clientId) return;
+          const msg = payload as (CollabTimerState & { senderId?: string }) | null | undefined;
+          if (!msg || msg.senderId === this.clientId) return;
           this.callbacks.onTimerSync(msg);
         })
         .on('broadcast', { event: 'board_patch' }, ({ payload }) => {
-          const msg = payload as { snapshot: CloudBoardSnapshot; senderId: string };
-          if (msg.senderId === this.clientId) return;
+          const msg = payload as { snapshot: CloudBoardSnapshot; senderId: string } | null | undefined;
+          if (!msg || !msg.snapshot || msg.senderId === this.clientId) return;
           this.callbacks.onBoardPatch(msg.snapshot, msg.senderId);
         })
         .on('broadcast', { event: 'comment' }, ({ payload }) => {
-          const msg = payload as { comment: CanvasComment; senderId: string };
-          if (msg.senderId === this.clientId) return;
+          const msg = payload as { comment: CanvasComment; senderId: string } | null | undefined;
+          if (!msg || !msg.comment || msg.senderId === this.clientId) return;
           this.callbacks.onCommentAdded(msg.comment, msg.senderId);
         })
         .subscribe(async (status) => {
@@ -206,19 +209,31 @@ export class CollabRoomSession {
       bc.onmessage = (e) => {
         const msg = e.data;
         if (!msg || msg.senderId === this.clientId) return;
-        if (msg.type === 'cursor') {
+        if (msg.senderId) this.localPeers.add(msg.senderId);
+        if (msg.type === 'cursor' && msg.payload) {
           this.remoteCursors.set(msg.payload.clientId, { ...msg.payload, updatedAt: Date.now() });
           this.emitCursors();
-        } else if (msg.type === 'reaction') {
+        } else if (msg.type === 'reaction' && msg.payload) {
           this.callbacks.onReaction(msg.payload);
-        } else if (msg.type === 'timer') {
+        } else if (msg.type === 'timer' && msg.payload) {
           this.callbacks.onTimerSync(msg.payload);
-        } else if (msg.type === 'board_patch') {
+        } else if (msg.type === 'board_patch' && msg.payload) {
           this.callbacks.onBoardPatch(msg.payload, msg.senderId);
-        } else if (msg.type === 'comment') {
+        } else if (msg.type === 'comment' && msg.payload) {
           this.callbacks.onCommentAdded(msg.payload, msg.senderId);
         } else if (msg.type === 'hello') {
-          this.callbacks.onPeerCountChange(Math.max(2, this.remoteCursors.size + 1));
+          bc.postMessage({ type: 'hello_ack', senderId: this.clientId });
+          if (this.mode === 'local-tab') {
+            this.callbacks.onPeerCountChange(Math.max(1, this.localPeers.size + 1));
+          }
+        } else if (msg.type === 'hello_ack') {
+          if (this.mode === 'local-tab') {
+            this.callbacks.onPeerCountChange(Math.max(1, this.localPeers.size + 1));
+          }
+        } else if (msg.type === 'bye' && msg.senderId) {
+          this.localPeers.delete(msg.senderId);
+          this.remoteCursors.delete(msg.senderId);
+          this.emitCursors();
         }
       };
       bc.postMessage({ type: 'hello', senderId: this.clientId });
@@ -231,6 +246,7 @@ export class CollabRoomSession {
       for (const [id, cursor] of this.remoteCursors.entries()) {
         if (now - cursor.updatedAt > 9000) {
           this.remoteCursors.delete(id);
+          this.localPeers.delete(id);
           changed = true;
         }
       }
@@ -241,7 +257,8 @@ export class CollabRoomSession {
   private emitCursors(): void {
     this.callbacks.onCursorsChange(Array.from(this.remoteCursors.values()));
     if (this.mode === 'local-tab') {
-      this.callbacks.onPeerCountChange(Math.max(1, this.remoteCursors.size + 1));
+      const count = Math.max(this.remoteCursors.size, this.localPeers.size) + 1;
+      this.callbacks.onPeerCountChange(Math.max(1, count));
     }
   }
 
@@ -289,14 +306,21 @@ export class CollabRoomSession {
       this.pruneTimer = null;
     }
     if (this.channel) {
-      const client = getSupabaseClient();
+      const client = this.supabaseClient || getSupabaseClient();
       if (client) client.removeChannel(this.channel);
       this.channel = null;
+      this.supabaseClient = null;
     }
     if (this.broadcastChannel) {
+      try {
+        this.broadcastChannel.postMessage({ type: 'bye', senderId: this.clientId });
+      } catch {
+        // ignore closed channel
+      }
       this.broadcastChannel.close();
       this.broadcastChannel = null;
     }
     this.remoteCursors.clear();
+    this.localPeers.clear();
   }
 }

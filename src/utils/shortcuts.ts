@@ -36,7 +36,6 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: 'E', label: 'Eraser Tool' },
       { keys: 'Shift+P', label: 'Drawing Tools & Color Popover' },
       { keys: 'C', label: 'Pin Comment' },
-      { keys: 'L', label: 'Laser Pointer' },
     ],
   },
   {
@@ -64,6 +63,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: 'Ctrl+B', label: 'Bold Selected Text' },
       { keys: 'Shift+S', label: 'Spotlight Selected Node' },
       { keys: 'Ctrl+K', label: 'Cross-Board Link' },
+      { keys: 'Alt+K', label: 'Open Color Picker' },
       { keys: 'Shift+A', label: 'Align Selected Items' },
       { keys: 'Shift+W', label: 'Toggle Connector Arrowhead' },
       { keys: 'Alt+1 / 2 / 3', label: 'Transform → Mind Map / Flow / Slides' },

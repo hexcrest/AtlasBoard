@@ -103,16 +103,34 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const curCap = CAPABILITIES.find((c) => c.id === activeCapability) ?? CAPABILITIES[0];
 
   return (
-    <div className="w-full h-full overflow-y-auto bg-white text-[#282C33] font-sans">
+    <div className="w-full h-full overflow-y-auto overflow-x-hidden bg-white text-[#282C33] font-sans">
       {/* Two-Tier Sticky Header */}
       <header className="sticky top-0 z-40 bg-white border-b border-[#DFE3E8]">
         <div className="max-w-[1320px] mx-auto px-6 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-7">
             <AtlasWordmark />
             <nav className="hidden md:flex items-center gap-5 text-[14px] font-medium text-[#282C33]">
-              <a href="#capabilities" className="hover:text-[#AB4200] transition-colors">Features</a>
-              <a href="#use-cases" className="hover:text-[#AB4200] transition-colors">Use cases</a>
-              <a href="#templates" className="hover:text-[#AB4200] transition-colors">Templates</a>
+              <button
+                type="button"
+                onClick={() => document.getElementById('capabilities')?.scrollIntoView({ behavior: 'smooth' })}
+                className="hover:text-[#AB4200] transition-colors"
+              >
+                Features
+              </button>
+              <button
+                type="button"
+                onClick={() => document.getElementById('use-cases')?.scrollIntoView({ behavior: 'smooth' })}
+                className="hover:text-[#AB4200] transition-colors"
+              >
+                Use cases
+              </button>
+              <button
+                type="button"
+                onClick={() => document.getElementById('templates')?.scrollIntoView({ behavior: 'smooth' })}
+                className="hover:text-[#AB4200] transition-colors"
+              >
+                Templates
+              </button>
               <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs font-bold">
                 100% Free
               </span>
@@ -157,15 +175,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {/* Hero Section */}
       <section className="max-w-[1320px] mx-auto px-6 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
-        <div className="lg:col-span-5 flex flex-col gap-5">
+        <div className="lg:col-span-5 min-w-0 flex flex-col gap-5">
           <span className="self-start px-3 py-1 rounded-full bg-[#FFF7ED] border border-[#FA7811]/30 text-[#AB4200] text-xs font-bold">
-            All Features Free • No Paywalls • Offline-First
+            All Features Free • No Paywalls • Google Drive Sync
           </span>
           <h1 className="text-4xl sm:text-[46px] font-extrabold tracking-tight leading-[1.1] text-[#282C33]">
             Diagramming powered by intelligence
           </h1>
           <p className="text-[17px] text-[#4B5563] leading-relaxed">
-            Turn complex ideas into clear flowcharts, system architectures, and interactive visual workspaces — with built-in AI, folders, multi-page boards, and offline storage.
+            Turn complex ideas into clear flowcharts, system architectures, and interactive visual workspaces — with real-time collaboration, folders, multi-page boards, and Google Drive backup.
           </p>
 
           <div className="flex flex-col gap-3 max-w-md pt-1">
@@ -186,7 +204,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
 
         {/* Interactive Editor Preview */}
-        <div className="lg:col-span-7">
+        <div className="lg:col-span-7 min-w-0 w-full">
           <div
             onClick={() => onGoLogin()}
             className="rounded-xl border border-[#DFE3E8] bg-white shadow-2xl overflow-hidden cursor-pointer group hover:border-[#FA7811] transition-colors"
@@ -374,35 +392,45 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {USE_CASES.slice(0, 3).map((u, i) => {
-              const isActive = i === activeUseCase % 3;
-              return (
-                <div
-                  key={u.id}
-                  onClick={() => setActiveUseCase(i)}
-                  className={`rounded-xl bg-white p-6 flex flex-col gap-4 cursor-pointer transition-all ${
-                    isActive ? 'border-2 border-[#CC4E00] shadow-lg' : 'border border-[#DFE3E8]'
-                  }`}
-                >
-                  <h3 className="font-bold text-lg text-[#282C33]">{u.title}</h3>
-                  <p className="text-sm text-[#4B5563]">{u.desc}</p>
-                  <ul className="flex flex-col gap-2 text-xs text-[#282C33]">
-                    {u.bullets.map((b) => (
-                      <li key={b} className="flex items-start gap-2">
-                        <Check className="w-4 h-4 text-[#CC4E00] shrink-0" />
-                        <span>{b}</span>
-                      </li>
-                    ))}
-                  </ul>
-                  <div className="mt-auto pt-3 border-t border-[#F2F3F5] flex items-center justify-between">
-                    <span className="text-[11px] text-[#6B7280]">{u.tools.join(' • ')}</span>
-                    <button onClick={() => onGoLogin()} className="text-xs font-bold text-[#AB4200] hover:underline flex items-center gap-1 whitespace-nowrap shrink-0">
-                      Try free <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+            {(() => {
+              const start = Math.max(0, Math.min(USE_CASES.length - 3, activeUseCase - 1));
+              return USE_CASES.slice(start, start + 3).map((u) => {
+                const idx = USE_CASES.findIndex((item) => item.id === u.id);
+                const isActive = idx === activeUseCase;
+                return (
+                  <div
+                    key={u.id}
+                    onClick={() => setActiveUseCase(idx)}
+                    className={`rounded-xl bg-white p-6 flex flex-col gap-4 cursor-pointer transition-all ${
+                      isActive ? 'border-2 border-[#CC4E00] shadow-lg' : 'border border-[#DFE3E8]'
+                    }`}
+                  >
+                    <h3 className="font-bold text-lg text-[#282C33]">{u.title}</h3>
+                    <p className="text-sm text-[#4B5563]">{u.desc}</p>
+                    <ul className="flex flex-col gap-2 text-xs text-[#282C33]">
+                      {u.bullets.map((b) => (
+                        <li key={b} className="flex items-start gap-2">
+                          <Check className="w-4 h-4 text-[#CC4E00] shrink-0" />
+                          <span>{b}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    <div className="mt-auto pt-3 border-t border-[#F2F3F5] flex items-center justify-between">
+                      <span className="text-[11px] text-[#6B7280]">{u.tools.join(' • ')}</span>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onGoLogin();
+                        }}
+                        className="text-xs font-bold text-[#AB4200] hover:underline flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        Try free <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              });
+            })()}
           </div>
         </div>
       </section>
@@ -478,11 +506,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 Try in AtlasBoard
               </button>
             </div>
-            <div className="h-52 rounded-xl bg-white border border-[#DFE3E8] shadow-inner flex flex-col items-center justify-center p-4 gap-3">
+            <div className="h-52 rounded-xl bg-white border border-[#DFE3E8] shadow-inner flex flex-col items-center justify-center p-5 gap-3">
               <Users className="w-10 h-10 text-[#635DFF]" />
-              <div className="text-xs font-semibold text-[#282C33]">All Features Unlocked Free</div>
-              <div className="text-[11px] text-[#6B7280] text-center">
-                Real-time multiplayer cursors, Google Drive AtlasBoard/ folder sync, multi-page tabs, and smart connectors.
+              <div className="text-xs font-bold text-[#282C33] text-center">{curCap.label} — Included Free</div>
+              <div className="text-[11px] text-[#6B7280] text-center max-w-xs leading-relaxed">
+                {curCap.body}
               </div>
             </div>
           </div>
@@ -511,9 +539,27 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap gap-6">
-            <a href="#capabilities" className="hover:text-white">Features</a>
-            <a href="#use-cases" className="hover:text-white">Use cases</a>
-            <a href="#templates" className="hover:text-white">Templates</a>
+            <button
+              type="button"
+              onClick={() => document.getElementById('capabilities')?.scrollIntoView({ behavior: 'smooth' })}
+              className="hover:text-white"
+            >
+              Features
+            </button>
+            <button
+              type="button"
+              onClick={() => document.getElementById('use-cases')?.scrollIntoView({ behavior: 'smooth' })}
+              className="hover:text-white"
+            >
+              Use cases
+            </button>
+            <button
+              type="button"
+              onClick={() => document.getElementById('templates')?.scrollIntoView({ behavior: 'smooth' })}
+              className="hover:text-white"
+            >
+              Templates
+            </button>
             <a href="/privacy.html" className="hover:text-white">Privacy Policy</a>
             <a href="/terms.html" className="hover:text-white">Terms</a>
             <button onClick={() => onGoLogin()} className="hover:text-white">Sign in with Google</button>
@@ -523,23 +569,25 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
       {showDemoModal && (
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4" onClick={() => setShowDemoModal(false)}>
-          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl">
-            <h3 className="font-extrabold text-lg text-[#282C33]">Start Diagramming in AtlasBoard</h3>
-            <p className="text-sm text-[#4B5563] mt-2">
-              Sign in with Google to open your AtlasBoard Documents Home and interactive infinite canvas — completely free with all features unlocked.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl space-y-3">
+            <h3 className="font-extrabold text-lg text-[#282C33]">Interactive AtlasBoard Tour</h3>
+            <ul className="text-xs text-[#4B5563] space-y-2">
+              <li className="flex items-start gap-2"><Check className="w-4 h-4 text-[#CC4E00] shrink-0" /><span><strong>Left-click drag:</strong> Box-select cards; <strong>Right-click drag:</strong> Pan infinite canvas.</span></li>
+              <li className="flex items-start gap-2"><Check className="w-4 h-4 text-[#CC4E00] shrink-0" /><span><strong>Hover &amp; drag ports:</strong> Snap straight, elbow, or bezier arrows between any shapes.</span></li>
+              <li className="flex items-start gap-2"><Check className="w-4 h-4 text-[#CC4E00] shrink-0" /><span><strong>Google Drive Sync:</strong> Auto-saves boards and folders directly into <code>AtlasBoard/</code>.</span></li>
+            </ul>
+            <div className="pt-2 flex justify-end gap-2">
               <button onClick={() => setShowDemoModal(false)} className="px-4 py-2 rounded border border-[#CED4DB] text-xs font-semibold text-[#282C33]">
                 Close
               </button>
               <button
                 onClick={() => {
                   setShowDemoModal(false);
-                  onGoLogin();
+                  onQuickGoogleLogin();
                 }}
                 className="px-4 py-2 rounded bg-[#282C33] text-white text-xs font-semibold"
               >
-                Open Workspace →
+                Launch Workspace →
               </button>
             </div>
           </div>
