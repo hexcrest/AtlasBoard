@@ -43,7 +43,7 @@ import {
   TransformKind,
 } from '../types';
 import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
-import { portWorldPosition } from '../utils/transformEngine';
+import { computeConnectorPath, portWorldPosition } from '../utils/transformEngine';
 import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
 import { NodeCard } from './NodeCard';
 import { ToolTooltip } from './ToolTooltip';
@@ -57,6 +57,7 @@ interface InfiniteCanvasProps {
   zoom: number;
   darkTheme: boolean;
   toolMode: CanvasToolMode;
+  defaultConnectorStyle?: ConnectorStyle;
   penColor: string;
   penWidth: number;
   snapToGrid: boolean;
@@ -114,6 +115,7 @@ interface InfiniteCanvasProps {
   onPlacePendingAt?: (worldPos: { x: number; y: number }) => void;
   onCancelPendingPlacement?: () => void;
   onCancelCommentMode?: () => void;
+  onCancelConnectMode?: () => void;
   onChangeSelectedColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
@@ -128,6 +130,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   zoom,
   darkTheme,
   toolMode,
+  defaultConnectorStyle = 'ORTHOGONAL',
   penColor,
   penWidth,
   snapToGrid,
@@ -185,6 +188,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onPlacePendingAt,
   onCancelPendingPlacement,
   onCancelCommentMode,
+  onCancelConnectMode,
   onChangeSelectedColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
@@ -212,7 +216,53 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     fromPort: PortSide;
     startWorld: { x: number; y: number };
     curWorld: { x: number; y: number };
+    snapNodeId: string | null;
+    snapPort: PortSide | null;
   } | null>(null);
+  const pendingConnRef = useRef<{
+    fromId: string;
+    fromPort: PortSide;
+    startWorld: { x: number; y: number };
+    curWorld: { x: number; y: number };
+    snapNodeId: string | null;
+    snapPort: PortSide | null;
+  } | null>(null);
+
+  const findConnectTarget = (worldPos: { x: number; y: number }, excludeId: string) => {
+    const portTol = Math.max(26, 32 / Math.max(0.2, zoom));
+    const boxPad = Math.max(22, 28 / Math.max(0.2, zoom));
+    const candidates = [...nodes].reverse().filter((n) => n.id !== excludeId && n.type !== 'DIVIDER');
+    const ports: PortSide[] = ['TOP', 'RIGHT', 'BOTTOM', 'LEFT'];
+
+    let bestPortHit: { node: CanvasNode; port: PortSide; portWorld: { x: number; y: number }; dist: number } | null = null;
+    for (const n of candidates) {
+      for (const p of ports) {
+        const pw = portWorldPosition(n, p);
+        const d = Math.hypot(pw.x - worldPos.x, pw.y - worldPos.y);
+        if (d <= portTol && (!bestPortHit || d < bestPortHit.dist)) {
+          bestPortHit = { node: n, port: p, portWorld: pw, dist: d };
+        }
+      }
+    }
+    if (bestPortHit) {
+      return { node: bestPortHit.node, port: bestPortHit.port, portWorld: bestPortHit.portWorld };
+    }
+
+    const boxTarget = candidates.find(
+      (n) =>
+        worldPos.x >= n.x - boxPad &&
+        worldPos.x <= n.x + n.width + boxPad &&
+        worldPos.y >= n.y - boxPad &&
+        worldPos.y <= n.y + n.height + boxPad,
+    );
+    if (!boxTarget) return null;
+    const bestTo = ports.reduce((best, p) => {
+      const bp = portWorldPosition(boxTarget, best);
+      const pp = portWorldPosition(boxTarget, p);
+      return Math.hypot(pp.x - worldPos.x, pp.y - worldPos.y) < Math.hypot(bp.x - worldPos.x, bp.y - worldPos.y) ? p : best;
+    }, 'LEFT' as PortSide);
+    return { node: boxTarget, port: bestTo, portWorld: portWorldPosition(boxTarget, bestTo) };
+  };
 
   useEffect(() => {
     const el = containerRef.current;
@@ -437,6 +487,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       return;
     }
 
+    if (toolMode === 'CONNECT' && e.button === 0) {
+      const startTarget = findConnectTarget(world, '');
+      if (startTarget) {
+        const next = {
+          fromId: startTarget.node.id,
+          fromPort: startTarget.port,
+          startWorld: startTarget.portWorld,
+          curWorld: world,
+          snapNodeId: null,
+          snapPort: null,
+        };
+        interactionRef.current = { type: 'CONNECT', startX: e.clientX, startY: e.clientY, startPan: pan };
+        pendingConnRef.current = next;
+        setPendingConn(next);
+      }
+      return;
+    }
+
     // Left Click on empty canvas performs Select / Marquee Box Select; clicking without dragging clears selection
     interactionRef.current = { type: 'BOX_SELECT', startX: world.x, startY: world.y, startPan: pan };
     setBoxRect({ x1: world.x, y1: world.y, x2: world.x, y2: world.y });
@@ -538,7 +606,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       }
 
       if (st.type === 'CONNECT') {
-        setPendingConn((prev) => (prev ? { ...prev, curWorld: world } : null));
+        const cur = pendingConnRef.current;
+        if (cur) {
+          const snap = findConnectTarget(world, cur.fromId);
+          const next = {
+            ...cur,
+            curWorld: snap ? snap.portWorld : world,
+            snapNodeId: snap?.node.id ?? null,
+            snapPort: snap?.port ?? null,
+          };
+          pendingConnRef.current = next;
+          setPendingConn(next);
+        }
         return;
       }
 
@@ -636,6 +715,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const handlePointerUp = (e: React.PointerEvent) => {
     touchPointsRef.current.delete(e.pointerId);
     if (touchPointsRef.current.size < 2) pinchStartRef.current = null;
+    if (rafMoveRef.current !== null) {
+      cancelAnimationFrame(rafMoveRef.current);
+      rafMoveRef.current = null;
+    }
 
     const worldForCursor = screenToWorld(e.clientX, e.clientY);
     if (pendingPlacement) {
@@ -660,6 +743,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             setDraftCommentPos(null);
             setDraftCommentText('');
             onCancelCommentMode?.();
+          } else if (toolMode === 'CONNECT') {
+            onCancelConnectMode?.();
           }
         } else {
           onSelectNodes(new Set());
@@ -725,30 +810,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         onAddStroke(activeStroke, toolMode === 'HIGHLIGHTER');
       }
       setActiveStroke([]);
-    } else if (st.type === 'CONNECT' && pendingConn) {
-      const drop = pendingConn.curWorld;
-      const target = nodes.find(
-        (n) =>
-          n.id !== pendingConn.fromId &&
-          drop.x >= n.x - 24 &&
-          drop.x <= n.x + n.width + 24 &&
-          drop.y >= n.y - 24 &&
-          drop.y <= n.y + n.height + 24
-      );
+    } else if (st.type === 'CONNECT' && pendingConnRef.current) {
+      const pc = pendingConnRef.current;
+      const drop = worldForCursor;
+      const target = findConnectTarget(drop, pc.fromId);
       if (target) {
-        const ports: PortSide[] = ['TOP', 'RIGHT', 'BOTTOM', 'LEFT'];
-        const bestTo = ports.reduce((best, p) => {
-          const bp = portWorldPosition(target, best);
-          const pp = portWorldPosition(target, p);
-          return Math.hypot(pp.x - drop.x, pp.y - drop.y) < Math.hypot(bp.x - drop.x, bp.y - drop.y) ? p : best;
-        }, 'LEFT' as PortSide);
-        onAddConnector(pendingConn.fromId, pendingConn.fromPort, target.id, bestTo);
+        onAddConnector(pc.fromId, pc.fromPort, target.node.id, target.port);
+        if (toolMode === 'CONNECT') onCancelConnectMode?.();
       } else {
-        const distFromStart = Math.hypot(drop.x - pendingConn.startWorld.x, drop.y - pendingConn.startWorld.y);
+        const distFromStart = Math.hypot(drop.x - pc.startWorld.x, drop.y - pc.startWorld.y);
         if (distFromStart > 45 && onQuickCreateConnected) {
-          onQuickCreateConnected(pendingConn.fromId, pendingConn.fromPort, drop);
+          onQuickCreateConnected(pc.fromId, pc.fromPort, drop);
+          if (toolMode === 'CONNECT') onCancelConnectMode?.();
         }
       }
+      pendingConnRef.current = null;
       setPendingConn(null);
     }
 
@@ -792,6 +868,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       }}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        pendingConnRef.current = null;
+        setPendingConn(null);
+        interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
+      }}
       onContextMenu={(e) => e.preventDefault()}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -827,6 +908,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                       toolMode === 'HIGHLIGHTER' ||
                       toolMode === 'BOX_SELECT' ||
                       toolMode === 'FREEHAND_SELECT' ||
+                      toolMode === 'CONNECT' ||
                       toolMode === 'ERASER' ||
                       toolMode === 'COMMENT' ||
                       toolMode === 'LASER'
@@ -884,45 +966,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
           const dimmed = spotlightSet && (!spotlightSet.has(c.fromNodeId) || !spotlightSet.has(c.toNodeId));
           const isSel = selectedConnectorId === c.id;
-          const strokeColor = isSel ? '#38BDF8' : c.colorHex;
-
-          let d = '';
-          let mx = (sx + ex) / 2;
-          let my = (sy + ey) / 2;
-
-          if (c.style === 'ORTHOGONAL') {
-            d = `M ${sx} ${sy} L ${mx} ${sy} L ${mx} ${ey} L ${ex} ${ey}`;
-          } else if (c.style === 'STRAIGHT') {
-            d = `M ${sx} ${sy} L ${ex} ${ey}`;
-          } else if (c.style === 'CYCLICAL') {
-            const dx = ex - sx;
-            const dy = ey - sy;
-            const arc = Math.max(40, Math.hypot(dx, dy) * 0.45);
-            const cx = (sx + ex) / 2 - (dy / Math.max(1, Math.hypot(dx, dy))) * arc;
-            const cy = (sy + ey) / 2 + (dx / Math.max(1, Math.hypot(dx, dy))) * arc;
-            d = `M ${sx} ${sy} Q ${cx} ${cy}, ${ex} ${ey}`;
-            mx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
-            my = 0.25 * sy + 0.5 * cy + 0.25 * ey;
-          } else if (c.style === 'SKETCH') {
-            const dx = ex - sx;
-            const dy = ey - sy;
-            const wobbleX = dy * 0.08;
-            const wobbleY = -dx * 0.08;
-            d = `M ${sx} ${sy} Q ${mx + wobbleX} ${my + wobbleY}, ${ex} ${ey}`;
-            mx = 0.25 * sx + 0.5 * (mx + wobbleX) + 0.25 * ex;
-            my = 0.25 * sy + 0.5 * (my + wobbleY) + 0.25 * ey;
-          } else {
-            const dist = Math.hypot(ex - sx, ey - sy) * 0.42;
-            const n1 = portNormal(c.fromPort);
-            const n2 = portNormal(c.toPort);
-            const c1x = sx + n1.x * dist;
-            const c1y = sy + n1.y * dist;
-            const c2x = ex + n2.x * dist;
-            const c2y = ey + n2.y * dist;
-            d = `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${ex} ${ey}`;
-            mx = 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * ex;
-            my = 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ey;
-          }
+          const strokeColor = isSel ? '#2888FA' : c.colorHex;
+          const { d, mx, my } = computeConnectorPath(sx, sy, c.fromPort, ex, ey, c.toPort, c.style, zoom);
 
           return (
             <g
@@ -1004,18 +1049,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           />
         )}
 
-        {/* Pending Connection Wire */}
-        {pendingConn && (
-          <line
-            x1={pendingConn.startWorld.x * zoom + pan.x}
-            y1={pendingConn.startWorld.y * zoom + pan.y}
-            x2={pendingConn.curWorld.x * zoom + pan.x}
-            y2={pendingConn.curWorld.y * zoom + pan.y}
-            stroke="#38BDF8"
-            strokeWidth={2.5}
-            strokeDasharray="6 6"
-          />
-        )}
+        {/* Pending Connection Wire Preview */}
+        {pendingConn && (() => {
+          const sx = pendingConn.startWorld.x * zoom + pan.x;
+          const sy = pendingConn.startWorld.y * zoom + pan.y;
+          const ex = pendingConn.curWorld.x * zoom + pan.x;
+          const ey = pendingConn.curWorld.y * zoom + pan.y;
+          const targetPort: PortSide = pendingConn.snapPort ?? ({ TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' } as Record<PortSide, PortSide>)[pendingConn.fromPort];
+          const { d } = computeConnectorPath(sx, sy, pendingConn.fromPort, ex, ey, targetPort, defaultConnectorStyle, zoom);
+          return (
+            <g>
+              <path
+                d={d}
+                fill="none"
+                stroke="#2888FA"
+                strokeWidth={2.5}
+                strokeDasharray={pendingConn.snapNodeId ? undefined : '6 5'}
+                markerEnd="url(#arrow-head)"
+              />
+              {pendingConn.snapNodeId && (
+                <circle cx={ex} cy={ey} r={7} fill="rgba(40,136,250,0.2)" stroke="#2888FA" strokeWidth={2} />
+              )}
+            </g>
+          );
+        })()}
 
         {/* Box Select Marquee */}
         {boxRect && (
@@ -1048,6 +1105,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             backlinksCount={backlinksCount}
             presentationActive={presentationActive}
             votingActive={votingActive}
+            connectToolActive={toolMode === 'CONNECT' || Boolean(pendingConn)}
+            snapPort={pendingConn?.snapNodeId === node.id ? pendingConn.snapPort : null}
             passThrough={
               Boolean(pendingPlacement) ||
               toolMode === 'COMMENT' ||
@@ -1117,13 +1176,27 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               };
             }}
             onStartConnect={(fromId, fromPort, startWorld, e) => {
+              try {
+                containerRef.current?.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore if synthetic pointer
+              }
               interactionRef.current = {
                 type: 'CONNECT',
                 startX: e.clientX,
                 startY: e.clientY,
                 startPan: pan,
               };
-              setPendingConn({ fromId, fromPort, startWorld, curWorld: startWorld });
+              const next = {
+                fromId,
+                fromPort,
+                startWorld,
+                curWorld: startWorld,
+                snapNodeId: null,
+                snapPort: null,
+              };
+              pendingConnRef.current = next;
+              setPendingConn(next);
             }}
             onUpdateNode={(u, recordUndo = true) => {
               if (recordUndo) onPushUndo();
@@ -1229,6 +1302,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </button>
           </div>
         </>
+      )}
+
+      {/* Line Connect Mode Prompt Banner */}
+      {toolMode === 'CONNECT' && !presentationActive && !pendingPlacement && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#282C33] text-white px-4 py-1.5 text-xs font-semibold shadow-xl flex items-center gap-3"
+        >
+          <span>Drag from any shape or edge port to connect</span>
+          <button
+            onClick={() => onCancelConnectMode?.()}
+            className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px]"
+          >
+            Cancel (Esc)
+          </button>
+        </div>
       )}
 
       {/* Comment Mode Prompt Banner */}
@@ -1480,7 +1569,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const cw = containerRef.current?.clientWidth ?? 1200;
         const ch = containerRef.current?.clientHeight ?? 720;
         const rawCenterX = ((minX + maxX) / 2) * zoom + pan.x;
-        const rawBottomY = maxY * zoom + pan.y + 10;
+        const rawBottomY = maxY * zoom + pan.y + 28;
         const barLeft = Math.max(185, Math.min(cw - 185, rawCenterX));
         const barTop = Math.max(12, Math.min(ch - 64, rawBottomY));
         const isSticky = singleSelected?.type === 'NOTE' && !!singleSelected.stickyFillHex;
@@ -2039,19 +2128,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     </div>
   );
 };
-
-function portNormal(port: PortSide) {
-  switch (port) {
-    case 'TOP':
-      return { x: 0, y: -1 };
-    case 'RIGHT':
-      return { x: 1, y: 0 };
-    case 'BOTTOM':
-      return { x: 0, y: 1 };
-    case 'LEFT':
-      return { x: -1, y: 0 };
-  }
-}
 
 function smoothStrokePath(points: StrokePoint[], pan: { x: number; y: number }, zoom: number): string {
   if (points.length < 2) return '';

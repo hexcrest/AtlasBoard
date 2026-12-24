@@ -42,6 +42,7 @@ export type CanvasToolMode =
   | 'CURSOR_CHAT'
   | 'PAINT_FORMAT'
   | 'BOX_SELECT'
+  | 'CONNECT'
   | 'PEN'
   | 'HIGHLIGHTER'
   | 'ERASER'

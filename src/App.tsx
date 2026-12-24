@@ -191,7 +191,7 @@ export function App() {
   const [toolMode, setToolMode] = useState<CanvasToolMode>('SELECT');
   const [gridStyle, setGridStyle] = useState<GridStyle>('SQUARE');
   const [snapToGrid, setSnapToGrid] = useState(true);
-  const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('BEZIER');
+  const [defaultConnectorStyle, setDefaultConnectorStyle] = useState<ConnectorStyle>('ORTHOGONAL');
   const [penColor, setPenColor] = useState('#1F2937');
   const [penWidth, setPenWidth] = useState(4);
   const [selectedNodeIds, setSelectedNodeIds] = useState<Set<string>>(new Set());
@@ -3259,7 +3259,8 @@ export function App() {
                     currentStyle={defaultConnectorStyle}
                     onSelectStyle={(st) => {
                       setDefaultConnectorStyle(st);
-                      showToast('Drag any card port to connect');
+                      setPendingPlacement(null);
+                      setToolMode('CONNECT');
                     }}
                     onArmDivider={(orientation) => {
                       setPendingPlacement({
@@ -3459,6 +3460,7 @@ export function App() {
             zoom={zoom}
             darkTheme={darkTheme}
             toolMode={toolMode}
+            defaultConnectorStyle={defaultConnectorStyle}
             penColor={penColor}
             penWidth={penWidth}
             snapToGrid={snapToGrid}
@@ -3472,6 +3474,7 @@ export function App() {
             pendingPlacement={pendingPlacement}
             onCancelPendingPlacement={() => setPendingPlacement(null)}
             onCancelCommentMode={() => setToolMode('SELECT')}
+            onCancelConnectMode={() => setToolMode('SELECT')}
             onPlacePendingAt={(worldPos) => {
               if (!pendingPlacement) return;
               const p = pendingPlacement;
@@ -3620,6 +3623,7 @@ export function App() {
               if (fromNodeId === toNodeId) return;
               pushUndo();
               const from = boardNodes.find((n) => n.id === fromNodeId);
+              const isColoredSticky = from?.type === 'NOTE' && !!from.stickyFillHex;
               const conn: BoardConnector = {
                 id: uid(),
                 boardId: activeBoardId,
@@ -3629,12 +3633,14 @@ export function App() {
                 toPort,
                 label: '',
                 style: defaultConnectorStyle,
-                colorHex: from?.colorHex ?? '#64748B',
+                colorHex: isColoredSticky ? from!.colorHex : '#334155',
                 hasArrowHead: true,
               };
-              setActiveConnectors((prev) => [...prev, conn]);
+              const nextConns = [...boardConnectors, conn];
+              setActiveConnectors(nextConns);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
+              broadcastCurrentBoard(undefined, nextConns);
             }}
             onAddStroke={async (points, isHighlighter) => {
               pushUndo();
@@ -3697,6 +3703,8 @@ export function App() {
                 type: 'SHAPE',
                 title: 'Next Step',
                 shapeKind: 'ROUNDED_RECT',
+                fillHex: '#FFFFFF',
+                borderColorHex: '#334155',
                 colorHex: '#2888FA',
                 x: worldPos.x - w / 2,
                 y: worldPos.y - h / 2,
@@ -3713,12 +3721,14 @@ export function App() {
                 toPort: opposite[fromPort],
                 label: '',
                 style: defaultConnectorStyle,
-                colorHex: '#64748B',
+                colorHex: '#334155',
                 hasArrowHead: true,
               };
-              setActiveConnectors((prev) => [...prev, conn]);
+              const nextConns = [...boardConnectors, conn];
+              setActiveConnectors(nextConns);
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
+              broadcastCurrentBoard([...boardNodes, created], nextConns);
             }}
             onChangeSelectedColor={async (hex) => {
               if (selectedNodeIds.size === 0) return;

@@ -34,6 +34,8 @@ interface NodeCardProps {
   presentationActive: boolean;
   votingActive?: boolean;
   passThrough?: boolean;
+  connectToolActive?: boolean;
+  snapPort?: PortSide | null;
   onVoteNode?: (id: string) => void;
   onSelect: (id: string, additive: boolean) => void;
   onDragStartNode: (id: string, e: React.PointerEvent) => void;
@@ -60,6 +62,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   presentationActive,
   votingActive,
   passThrough = false,
+  connectToolActive = false,
+  snapPort = null,
   onVoteNode,
   onSelect,
   onDragStartNode,
@@ -140,9 +144,9 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   const isTextNode = node.type === 'TEXT';
   const isDivider = node.type === 'DIVIDER';
   const isFrameNode = node.type === 'FRAME';
-  const shapeFill = node.fillHex || (node.colorHex === '#FFFFFF' ? '#FFFFFF' : '#FFFFFF');
+  const shapeFill = node.fillHex || '#FFFFFF';
   const shapeStroke = node.borderColorHex || (node.colorHex === '#2888FA' ? '#334155' : node.colorHex);
-  const strokeDash = node.borderStyle === 'dashed' ? '6 4' : node.borderStyle === 'dotted' ? '2 3' : undefined;
+  const strokeDash = node.borderStyle === 'dashed' ? '7 5' : node.borderStyle === 'dotted' ? '2 4' : undefined;
   const cardBg = isTextNode || isDivider
     ? 'transparent'
     : isSticky
@@ -204,6 +208,21 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         }
         if (e.button !== 0) return;
         e.stopPropagation();
+        if (connectToolActive && !isDivider) {
+          const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          const rx = (e.clientX - rect.left) / Math.max(0.05, zoom);
+          const ry = (e.clientY - rect.top) / Math.max(0.05, zoom);
+          const wx = node.x + rx;
+          const wy = node.y + ry;
+          const ports: PortSide[] = ['TOP', 'RIGHT', 'BOTTOM', 'LEFT'];
+          const nearest = ports.reduce((best, p) => {
+            const bp = portWorldPosition(node, best);
+            const pp = portWorldPosition(node, p);
+            return Math.hypot(pp.x - wx, pp.y - wy) < Math.hypot(bp.x - wx, bp.y - wy) ? p : best;
+          }, 'RIGHT' as PortSide);
+          onStartConnect(node.id, nearest, portWorldPosition(node, nearest), e);
+          return;
+        }
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
         if (!node.locked) onDragStartNode(node.id, e);
         longPressTimer.current = window.setTimeout(() => {
@@ -228,8 +247,10 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         if (node.type === 'FRAME') onOpenSubBoard(node);
         else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
         else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
-          setInlineTitle(node.title);
-          setInlineBody(node.content);
+          const isPlaceholderTitle = node.title === 'Type something' || node.title === 'Double-click to edit sticky note';
+          const isPlaceholderBody = node.content === 'Double-click to edit sticky note';
+          setInlineTitle(isPlaceholderTitle ? '' : node.title);
+          setInlineBody(isPlaceholderBody ? '' : node.content);
           setInlineEditing(true);
         } else onOpenEditor(node.id);
       }}
@@ -277,87 +298,250 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         style={{
           backgroundColor: isCustomVectorShape ? 'transparent' : cardBg,
           borderColor: isCustomVectorShape ? 'transparent' : borderColor,
-          borderWidth: isCustomVectorShape || isTextNode ? 0 : isFrameNode ? 2 : isSticky ? 1 : 1,
-          borderRadius: isCircle
-            ? '9999px'
-            : isSticky
-              ? `${3 * uiScale}px`
-              : isFrameNode
-                ? '2px'
-                : `${8 * uiScale}px`,
+          borderWidth: isCustomVectorShape || isTextNode ? 0 : isFrameNode ? 2 : 1,
+          borderRadius: isCustomVectorShape
+            ? 0
+            : isCircle
+              ? '9999px'
+              : isSticky
+                ? `${3 * uiScale}px`
+                : isFrameNode
+                  ? '2px'
+                  : `${8 * uiScale}px`,
         }}
-        className={`w-full h-full overflow-hidden flex flex-col ${
+        className={`w-full h-full flex flex-col ${
           isCustomVectorShape || isTextNode
             ? ''
             : isSticky
-              ? 'border shadow-[0_8px_18px_-4px_rgba(15,23,42,0.22)]'
+              ? 'overflow-hidden border shadow-[0_8px_18px_-4px_rgba(15,23,42,0.22)]'
               : isFrameNode
-                ? 'border shadow-xs'
-                : 'border shadow-md'
+                ? 'overflow-hidden border shadow-xs'
+                : 'overflow-hidden border shadow-md'
         } transition-opacity relative`}
       >
-        {isCustomVectorShape && (
-          <svg className="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
+        {isCustomVectorShape && (() => {
+          const vw = Math.max(20, node.width);
+          const vh = Math.max(20, node.height);
+          const baseStroke = node.borderStyle === 'none' ? 0 : (node.borderWidth ?? 1.75);
+          const pad = Math.max(1.5, baseStroke / 2 + 0.5);
+          const iw = Math.max(4, vw - pad * 2);
+          const ih = Math.max(4, vh - pad * 2);
+          const shapeStrokeColor = node.borderStyle === 'none' ? 'none' : shapeStroke;
+          const dashArr = node.borderStyle === 'dashed' ? '7 5' : node.borderStyle === 'dotted' ? '2 4' : undefined;
+          const rr = Math.min(10, iw * 0.14, ih * 0.25);
+
+          return (
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+            viewBox={`0 0 ${vw} ${vh}`}
+          >
             {node.shapeKind === 'RECTANGLE' && (
-              <rect x="2.5" y="2.5" width="95" height="95" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <rect
+                x={pad}
+                y={pad}
+                width={iw}
+                height={ih}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'ROUNDED_RECT' && (
-              <rect x="2.5" y="2.5" width="95" height="95" rx="14" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <rect
+                x={pad}
+                y={pad}
+                width={iw}
+                height={ih}
+                rx={rr}
+                ry={rr}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'CIRCLE' && (
-              <ellipse cx="50" cy="50" rx="47" ry="47" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <ellipse
+                cx={vw / 2}
+                cy={vh / 2}
+                rx={iw / 2}
+                ry={ih / 2}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+              />
             )}
             {node.shapeKind === 'DIAMOND' && (
-              <polygon points="50,3 97,50 50,97 3,50" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${vw / 2},${pad} ${vw - pad},${vh / 2} ${vw / 2},${vh - pad} ${pad},${vh / 2}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'TRIANGLE' && (
-              <polygon points="50,4 96,95 4,95" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${vw / 2},${pad} ${vw - pad},${vh - pad} ${pad},${vh - pad}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'PILL' && (
-              <rect x="3" y="6" width="94" height="88" rx="44" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <rect
+                x={pad}
+                y={pad}
+                width={iw}
+                height={ih}
+                rx={Math.min(iw, ih) / 2}
+                ry={Math.min(iw, ih) / 2}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+              />
             )}
             {node.shapeKind === 'CLOUD' && (
-              <path d="M22 76h55a16 16 0 0 0 3-31.6A22 22 0 0 0 37 32a17 17 0 0 0-15 44Z" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <svg x={pad} y={pad} width={iw} height={ih} viewBox="0 0 100 100" preserveAspectRatio="none">
+                <path
+                  d="M22 76h55a16 16 0 0 0 3-31.6A22 22 0 0 0 37 32a17 17 0 0 0-15 44Z"
+                  fill={shapeFill}
+                  stroke={shapeStrokeColor}
+                  strokeWidth={baseStroke}
+                  strokeDasharray={dashArr}
+                  vectorEffect="non-scaling-stroke"
+                  strokeLinejoin="round"
+                />
+              </svg>
             )}
             {node.shapeKind === 'STAR' && (
-              <polygon points="50,4 61,35 95,38 69,60 77,94 50,76 23,94 31,60 5,38 39,35" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${vw * 0.5},${pad} ${vw * 0.61},${vh * 0.35} ${vw - pad},${vh * 0.38} ${vw * 0.69},${vh * 0.6} ${vw * 0.77},${vh - pad} ${vw * 0.5},${vh * 0.76} ${vw * 0.23},${vh - pad} ${vw * 0.31},${vh * 0.6} ${pad},${vh * 0.38} ${vw * 0.39},${vh * 0.35}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'RIGHT_ARROW' && (
-              <polygon points="4,28 62,28 62,8 96,50 62,92 62,72 4,72" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${pad},${vh * 0.28} ${vw * 0.62},${vh * 0.28} ${vw * 0.62},${pad} ${vw - pad},${vh * 0.5} ${vw * 0.62},${vh - pad} ${vw * 0.62},${vh * 0.72} ${pad},${vh * 0.72}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'DOUBLE_ARROW' && (
-              <polygon points="4,50 28,12 28,32 72,32 72,12 96,50 72,88 72,68 28,68 28,88" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${pad},${vh * 0.5} ${vw * 0.28},${pad + 4} ${vw * 0.28},${vh * 0.32} ${vw * 0.72},${vh * 0.32} ${vw * 0.72},${pad + 4} ${vw - pad},${vh * 0.5} ${vw * 0.72},${vh - pad - 4} ${vw * 0.72},${vh * 0.68} ${vw * 0.28},${vh * 0.68} ${vw * 0.28},${vh - pad - 4}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'PARALLELOGRAM' && (
-              <polygon points="16,4 97,4 84,96 3,96" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${pad + iw * 0.14},${pad} ${vw - pad},${pad} ${vw - pad - iw * 0.14},${vh - pad} ${pad},${vh - pad}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'HEXAGON' && (
-              <polygon points="20,4 80,4 97,50 80,96 20,96 3,50" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${pad + iw * 0.18},${pad} ${vw - pad - iw * 0.18},${pad} ${vw - pad},${vh / 2} ${vw - pad - iw * 0.18},${vh - pad} ${pad + iw * 0.18},${vh - pad} ${pad},${vh / 2}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'OCTAGON' && (
-              <polygon points="30,4 70,4 96,30 96,70 70,96 30,96 4,70 4,30" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <polygon
+                points={`${pad + iw * 0.28},${pad} ${vw - pad - iw * 0.28},${pad} ${vw - pad},${pad + ih * 0.28} ${vw - pad},${vh - pad - ih * 0.28} ${vw - pad - iw * 0.28},${vh - pad} ${pad + iw * 0.28},${vh - pad} ${pad},${vh - pad - ih * 0.28} ${pad},${pad + ih * 0.28}`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'CALLOUT' && (
-              <path d="M5 6h90v66H44L20 94V72H5V6Z" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+              <path
+                d={`M ${pad} ${pad} H ${vw - pad} V ${pad + ih * 0.72} H ${pad + iw * 0.4} L ${pad + iw * 0.18} ${vh - pad} V ${pad + ih * 0.72} H ${pad} Z`}
+                fill={shapeFill}
+                stroke={shapeStrokeColor}
+                strokeWidth={baseStroke}
+                strokeDasharray={dashArr}
+                strokeLinejoin="round"
+              />
             )}
             {node.shapeKind === 'DATABASE' && (
               <>
-                <path d="M4,18 L4,82 A46,14 0 0,0 96,82 L96,18" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
-                <ellipse cx="50" cy="18" rx="46" ry="14" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
+                <path
+                  d={`M ${pad} ${pad + ih * 0.16} V ${vh - pad - ih * 0.12} A ${iw / 2} ${ih * 0.14} 0 0 0 ${vw - pad} ${vh - pad - ih * 0.12} V ${pad + ih * 0.16}`}
+                  fill={shapeFill}
+                  stroke={shapeStrokeColor}
+                  strokeWidth={baseStroke}
+                  strokeDasharray={dashArr}
+                  strokeLinejoin="round"
+                />
+                <ellipse
+                  cx={vw / 2}
+                  cy={pad + ih * 0.16}
+                  rx={iw / 2}
+                  ry={ih * 0.14}
+                  fill={shapeFill}
+                  stroke={shapeStrokeColor}
+                  strokeWidth={baseStroke}
+                  strokeDasharray={dashArr}
+                />
               </>
             )}
             {node.shapeKind === 'DOCUMENT' && (
               <>
-                <rect x="4" y="6" width="92" height="88" fill={shapeFill} stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 2} strokeDasharray={strokeDash} />
-                <line x1="16" y1="6" x2="16" y2="94" stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 1.8} />
-                <line x1="84" y1="6" x2="84" y2="94" stroke={node.borderStyle === 'none' ? 'none' : shapeStroke} strokeWidth={node.borderWidth ?? 1.8} />
+                <rect
+                  x={pad}
+                  y={pad}
+                  width={iw}
+                  height={ih}
+                  fill={shapeFill}
+                  stroke={shapeStrokeColor}
+                  strokeWidth={baseStroke}
+                  strokeDasharray={dashArr}
+                />
+                <line x1={pad + iw * 0.12} y1={pad} x2={pad + iw * 0.12} y2={vh - pad} stroke={shapeStrokeColor} strokeWidth={baseStroke} />
+                <line x1={vw - pad - iw * 0.12} y1={pad} x2={vw - pad - iw * 0.12} y2={vh - pad} stroke={shapeStrokeColor} strokeWidth={baseStroke} />
               </>
             )}
             {node.shapeKind === 'BRACE' && (
-              <path d="M22 6c10 0 14 6 14 18v14c0 8 4 12 12 12-8 0-12 4-12 12v14c0 12-4 18-14 18" fill="none" stroke={shapeStroke} strokeWidth={node.borderWidth ?? 2.5} strokeLinecap="round" />
+              <path
+                d={`M ${pad + iw * 0.35} ${pad} C ${pad + iw * 0.52} ${pad} ${pad + iw * 0.55} ${pad + ih * 0.08} ${pad + iw * 0.55} ${pad + ih * 0.22} V ${pad + ih * 0.38} C ${pad + iw * 0.55} ${pad + ih * 0.46} ${pad + iw * 0.62} ${vh / 2} ${pad + iw * 0.72} ${vh / 2} C ${pad + iw * 0.62} ${vh / 2} ${pad + iw * 0.55} ${pad + ih * 0.54} ${pad + iw * 0.55} ${pad + ih * 0.62} V ${vh - pad - ih * 0.22} C ${pad + iw * 0.55} ${vh - pad - ih * 0.08} ${pad + iw * 0.52} ${vh - pad} ${pad + iw * 0.35} ${vh - pad}`}
+                fill="none"
+                stroke={shapeStroke}
+                strokeWidth={Math.max(2, baseStroke)}
+                strokeLinecap="round"
+              />
             )}
           </svg>
-        )}
+          );
+        })()}
 
         {/* Header Bar (for non-shape, non-sticky, non-text, non-frame nodes) */}
         {node.type !== 'SHAPE' && node.type !== 'TEXT' && !isSticky && !isFrameNode && (
@@ -455,7 +639,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 {inlineEditing ? (
                   <textarea
                     autoFocus
-                    value={inlineBody || inlineTitle}
+                    value={inlineBody}
+                    placeholder="Type sticky note..."
                     onChange={(e) => {
                       setInlineTitle(e.target.value);
                       setInlineBody(e.target.value);
@@ -468,9 +653,19 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     }}
                     onBlur={() => {
                       setInlineEditing(false);
-                      onUpdateNode({ ...node, title: inlineTitle, content: inlineBody, updatedAt: Date.now() }, true);
+                      const clean = inlineBody.trim();
+                      onUpdateNode(
+                        {
+                          ...node,
+                          title: clean || 'Double-click to edit sticky note',
+                          content: clean || 'Double-click to edit sticky note',
+                          updatedAt: Date.now(),
+                        },
+                        true,
+                      );
                     }}
-                    className="w-full h-full bg-white/80 text-slate-900 rounded p-1.5 text-center outline-none border border-[#2888FA] resize-none"
+                    style={{ fontSize: `${(node.fontSize ?? 14) * uiScale}px` }}
+                    className="w-full h-full bg-transparent text-inherit font-medium text-center outline-none ring-1 ring-[#2888FA]/60 rounded p-1 resize-none"
                   />
                 ) : (
                   <div
@@ -684,6 +879,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   <input
                     autoFocus
                     value={inlineTitle}
+                    onFocus={(e) => e.currentTarget.select()}
                     onChange={(e) => setInlineTitle(e.target.value)}
                     onBlur={() => {
                       setInlineEditing(false);
@@ -695,7 +891,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                       if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                       if (e.key === 'Escape') setInlineEditing(false);
                     }}
-                    className="w-full text-center bg-white/90 text-slate-900 rounded px-1.5 py-0.5 outline-none border border-[#2888FA]"
+                    className="w-full text-center bg-transparent text-inherit rounded px-1.5 py-0.5 outline-none ring-1 ring-[#2888FA]/60"
                   />
                 ) : (
                   node.title
@@ -831,10 +1027,11 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         </>
       )}
 
-      {/* Edge Ports (slightly outside border matching Lucidchart screenshot) */}
-      {isSelected && zoom >= 0.35 && !presentationActive && !isDivider && (
+      {/* Edge Ports (visible on selection, hover, or during active connection; unobstructed above toolbar) */}
+      {zoom >= 0.35 && !presentationActive && !isDivider && (
         <>
           {(['TOP', 'RIGHT', 'BOTTOM', 'LEFT'] as PortSide[]).map((port) => {
+            const isSnapHit = snapPort === port;
             const posClass =
               port === 'TOP'
                 ? '-top-4 left-1/2 -translate-x-1/2'
@@ -843,15 +1040,24 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   : port === 'BOTTOM'
                     ? '-bottom-4 left-1/2 -translate-x-1/2'
                     : '-left-4 top-1/2 -translate-y-1/2';
+            const visClass =
+              isSnapHit || isSelected || connectToolActive
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100';
             return (
               <div
                 key={port}
                 onPointerDown={(e) => {
+                  if (e.button !== 0) return;
                   e.stopPropagation();
                   onStartConnect(node.id, port, portWorldPosition(node, port), e);
                 }}
                 title={`Drag from ${port.toLowerCase()} port to connect`}
-                className={`absolute ${posClass} w-3 h-3 rounded-full bg-[#BFDBFE] hover:bg-[#2888FA] border-[1.5px] border-[#2888FA] cursor-crosshair shadow-xs z-20 hover:scale-125 transition-transform`}
+                className={`absolute ${posClass} ${visClass} w-3.5 h-3.5 rounded-full ${
+                  isSnapHit
+                    ? 'bg-[#2888FA] scale-125 ring-4 ring-[#2888FA]/30'
+                    : 'bg-[#BFDBFE] hover:bg-[#2888FA] hover:scale-125'
+                } border-[1.5px] border-[#2888FA] cursor-crosshair shadow-xs z-20 transition-all before:content-[''] before:absolute before:-inset-1.5`}
               />
             );
           })}

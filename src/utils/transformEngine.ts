@@ -1,6 +1,7 @@
 import {
   BoardConnector,
   CanvasNode,
+  ConnectorStyle,
   PortSide,
   TransformKind,
   uid,
@@ -14,6 +15,110 @@ export interface TransformResult {
 
 const BRANCH_COLORS = ['#F59E0B', '#8B5CF6', '#38BDF8', '#FB7185', '#10B981'];
 
+export function portNormal(port: PortSide): { x: number; y: number } {
+  switch (port) {
+    case 'TOP':
+      return { x: 0, y: -1 };
+    case 'RIGHT':
+      return { x: 1, y: 0 };
+    case 'BOTTOM':
+      return { x: 0, y: 1 };
+    case 'LEFT':
+      return { x: -1, y: 0 };
+  }
+}
+
+export function buildOrthogonalPath(
+  sx: number,
+  sy: number,
+  fromPort: PortSide,
+  ex: number,
+  ey: number,
+  toPort: PortSide,
+  zoom = 1,
+): { d: string; mx: number; my: number } {
+  const n1 = portNormal(fromPort);
+  const n2 = portNormal(toPort);
+  const dist = Math.hypot(ex - sx, ey - sy);
+  const lead = Math.min(28 * Math.max(0.6, zoom), Math.max(12 * zoom, dist * 0.25));
+  const p1x = sx + n1.x * lead;
+  const p1y = sy + n1.y * lead;
+  const p2x = ex + n2.x * lead;
+  const p2y = ey + n2.y * lead;
+
+  const sameAxisH = n1.x !== 0 && n2.x !== 0;
+  const sameAxisV = n1.y !== 0 && n2.y !== 0;
+
+  if (sameAxisH) {
+    const facing = (ex - sx) * n1.x > lead * 1.4 && n1.x === -n2.x;
+    if (facing) {
+      const midX = (sx + ex) / 2;
+      return {
+        d: `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ey} L ${ex} ${ey}`,
+        mx: midX,
+        my: (sy + ey) / 2,
+      };
+    }
+    const detourY = (p1y + p2y) / 2;
+    return {
+      d: `M ${sx} ${sy} L ${p1x} ${sy} L ${p1x} ${detourY} L ${p2x} ${detourY} L ${p2x} ${ey} L ${ex} ${ey}`,
+      mx: (p1x + p2x) / 2,
+      my: detourY,
+    };
+  }
+
+  if (sameAxisV) {
+    const facing = (ey - sy) * n1.y > lead * 1.4 && n1.y === -n2.y;
+    if (facing) {
+      const midY = (sy + ey) / 2;
+      return {
+        d: `M ${sx} ${sy} L ${sx} ${midY} L ${ex} ${midY} L ${ex} ${ey}`,
+        mx: (sx + ex) / 2,
+        my: midY,
+      };
+    }
+    const detourX = (p1x + p2x) / 2;
+    return {
+      d: `M ${sx} ${sy} L ${sx} ${p1y} L ${detourX} ${p1y} L ${detourX} ${p2y} L ${ex} ${p2y} L ${ex} ${ey}`,
+      mx: detourX,
+      my: (p1y + p2y) / 2,
+    };
+  }
+
+  // Perpendicular ports (one horizontal, one vertical)
+  if (n1.x !== 0) {
+    const forwardX = (ex - sx) * n1.x >= lead * 0.5;
+    const forwardY = (sy - ey) * n2.y >= lead * 0.5;
+    if (forwardX && forwardY) {
+      return {
+        d: `M ${sx} ${sy} L ${ex} ${sy} L ${ex} ${ey}`,
+        mx: (sx + ex) / 2,
+        my: (sy + ey) / 2,
+      };
+    }
+    return {
+      d: `M ${sx} ${sy} L ${p1x} ${sy} L ${p1x} ${p2y} L ${ex} ${p2y} L ${ex} ${ey}`,
+      mx: (p1x + ex) / 2,
+      my: p2y,
+    };
+  } else {
+    const forwardY = (ey - sy) * n1.y >= lead * 0.5;
+    const forwardX = (sx - ex) * n2.x >= lead * 0.5;
+    if (forwardY && forwardX) {
+      return {
+        d: `M ${sx} ${sy} L ${sx} ${ey} L ${ex} ${ey}`,
+        mx: (sx + ex) / 2,
+        my: (sy + ey) / 2,
+      };
+    }
+    return {
+      d: `M ${sx} ${sy} L ${sx} ${p1y} L ${p2x} ${p1y} L ${p2x} ${ey} L ${ex} ${ey}`,
+      mx: p2x,
+      my: (p1y + ey) / 2,
+    };
+  }
+}
+
 export function portWorldPosition(node: CanvasNode, port: PortSide): { x: number; y: number } {
   switch (port) {
     case 'TOP':
@@ -25,6 +130,67 @@ export function portWorldPosition(node: CanvasNode, port: PortSide): { x: number
     case 'LEFT':
       return { x: node.x, y: node.y + node.height / 2 };
   }
+}
+
+export function computeConnectorPath(
+  sx: number,
+  sy: number,
+  fromPort: PortSide,
+  ex: number,
+  ey: number,
+  toPort: PortSide,
+  style: ConnectorStyle,
+  zoom = 1,
+): { d: string; mx: number; my: number } {
+  if (style === 'ORTHOGONAL') {
+    return buildOrthogonalPath(sx, sy, fromPort, ex, ey, toPort, zoom);
+  }
+  if (style === 'STRAIGHT') {
+    return {
+      d: `M ${sx} ${sy} L ${ex} ${ey}`,
+      mx: (sx + ex) / 2,
+      my: (sy + ey) / 2,
+    };
+  }
+  if (style === 'CYCLICAL') {
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const len = Math.max(1, Math.hypot(dx, dy));
+    const arc = Math.max(40, len * 0.45);
+    const cx = (sx + ex) / 2 - (dy / len) * arc;
+    const cy = (sy + ey) / 2 + (dx / len) * arc;
+    return {
+      d: `M ${sx} ${sy} Q ${cx} ${cy}, ${ex} ${ey}`,
+      mx: 0.25 * sx + 0.5 * cx + 0.25 * ex,
+      my: 0.25 * sy + 0.5 * cy + 0.25 * ey,
+    };
+  }
+  if (style === 'SKETCH') {
+    const dx = ex - sx;
+    const dy = ey - sy;
+    const midX = (sx + ex) / 2;
+    const midY = (sy + ey) / 2;
+    const wobbleX = dy * 0.08;
+    const wobbleY = -dx * 0.08;
+    return {
+      d: `M ${sx} ${sy} Q ${midX + wobbleX} ${midY + wobbleY}, ${ex} ${ey}`,
+      mx: 0.25 * sx + 0.5 * (midX + wobbleX) + 0.25 * ex,
+      my: 0.25 * sy + 0.5 * (midY + wobbleY) + 0.25 * ey,
+    };
+  }
+  // BEZIER
+  const dist = Math.max(36 * zoom, Math.hypot(ex - sx, ey - sy) * 0.42);
+  const n1 = portNormal(fromPort);
+  const n2 = portNormal(toPort);
+  const c1x = sx + n1.x * dist;
+  const c1y = sy + n1.y * dist;
+  const c2x = ex + n2.x * dist;
+  const c2y = ey + n2.y * dist;
+  return {
+    d: `M ${sx} ${sy} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${ex} ${ey}`,
+    mx: 0.125 * sx + 0.375 * c1x + 0.375 * c2x + 0.125 * ex,
+    my: 0.125 * sy + 0.375 * c1y + 0.375 * c2y + 0.125 * ey,
+  };
 }
 
 export function bestPorts(from: CanvasNode, to: CanvasNode): [PortSide, PortSide] {
