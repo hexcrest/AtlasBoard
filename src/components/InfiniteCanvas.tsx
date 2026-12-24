@@ -1812,7 +1812,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         </button>
                       </ToolTooltip>
                       {showBorderMenu && (
-                        <div className="absolute top-9 left-0 z-50 w-32 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-1.5 space-y-0.5 text-xs">
+                        <div className="absolute top-9 left-0 z-50 w-32 rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl p-1.5 flex flex-col gap-0.5 text-xs">
                           {(['solid', 'dashed', 'dotted', 'none'] as const).map((bs) => (
                             <button
                               key={bs}
