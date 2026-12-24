@@ -414,7 +414,7 @@ export const LucidShapesDrawer: React.FC<{
             onDragStart={(e) => {
               e.dataTransfer.setData(
                 'application/atlasboard-shape',
-                JSON.stringify({ type: 'SHAPE', shapeKind: item.kind, title: item.label }),
+                JSON.stringify({ type: 'SHAPE', shapeKind: item.kind, title: '' }),
               );
             }}
             onClick={() => {

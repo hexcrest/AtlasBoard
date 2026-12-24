@@ -140,7 +140,10 @@ interface InfiniteCanvasProps {
   onQuickCreateConnected?: (fromId: string, fromPort: PortSide, worldPos: { x: number; y: number }) => void;
   onCanvasInteract?: () => void;
   pendingPlacement?: PendingPlacement | null;
-  onPlacePendingAt?: (worldPos: { x: number; y: number }) => void;
+  onPlacePendingAt?: (
+    worldPos: { x: number; y: number },
+    bounds?: { x: number; y: number; width: number; height: number }
+  ) => void;
   onCancelPendingPlacement?: () => void;
   onCancelCommentMode?: () => void;
   onCancelConnectMode?: () => void;
@@ -231,6 +234,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [freehandLasso, setFreehandLasso] = useState<StrokePoint[]>([]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const [drawBoxRect, setDrawBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
   const [laserTrail, setLaserTrail] = useState<{ x: number; y: number; t: number }[]>([]);
   const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
@@ -247,6 +251,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const activeStrokeRef = useRef<StrokePoint[]>([]);
   const freehandLassoRef = useRef<StrokePoint[]>([]);
   const boxRectRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
+  const drawBoxRectRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const snappedAxisRef = useRef<{ x: boolean; y: boolean }>({ x: false, y: false });
   const erasedIdsRef = useRef<Set<string>>(new Set());
   const [pendingConn, setPendingConn] = useState<{
@@ -334,8 +339,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
   }, [toolMode, hoverWorld, viewportSize.w, viewportSize.h, pan.x, pan.y, zoom]);
 
+  useEffect(() => {
+    if (!pendingPlacement) {
+      drawBoxRectRef.current = null;
+      setDrawBoxRect(null);
+    }
+  }, [pendingPlacement]);
+
   const interactionRef = useRef<{
-    type: 'PAN' | 'DRAG_NODE' | 'RESIZE_NODE' | 'ROTATE_NODE' | 'EXPAND' | 'FREEHAND_SELECT' | 'BOX_SELECT' | 'STROKE' | 'CONNECT' | null;
+    type:
+      | 'PAN'
+      | 'DRAG_NODE'
+      | 'RESIZE_NODE'
+      | 'ROTATE_NODE'
+      | 'EXPAND'
+      | 'FREEHAND_SELECT'
+      | 'BOX_SELECT'
+      | 'DRAW_PLACEMENT'
+      | 'STROKE'
+      | 'CONNECT'
+      | null;
     startX: number;
     startY: number;
     startPan: { x: number; y: number };
@@ -486,7 +509,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     }
 
     if (pendingPlacement && e.button === 0) {
-      onPlacePendingAt?.(world);
+      if (pendingPlacement.bulkLines && pendingPlacement.bulkLines.length > 0) {
+        onPlacePendingAt?.(world);
+        return;
+      }
+      const box0 = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
+      interactionRef.current = { type: 'DRAW_PLACEMENT', startX: world.x, startY: world.y, startPan: pan };
+      drawBoxRectRef.current = box0;
+      setDrawBoxRect(box0);
       return;
     }
 
@@ -647,6 +677,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const nextBox = { x1: st.startX, y1: st.startY, x2: world.x, y2: world.y };
         boxRectRef.current = nextBox;
         setBoxRect(nextBox);
+        return;
+      }
+
+      if (st.type === 'DRAW_PLACEMENT') {
+        const nextDraw = { x1: st.startX, y1: st.startY, x2: world.x, y2: world.y };
+        drawBoxRectRef.current = nextDraw;
+        setDrawBoxRect(nextDraw);
         return;
       }
 
@@ -972,6 +1009,33 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       }
       boxRectRef.current = null;
       setBoxRect(null);
+    } else if (st.type === 'DRAW_PLACEMENT') {
+      const curDraw = drawBoxRectRef.current;
+      drawBoxRectRef.current = null;
+      setDrawBoxRect(null);
+      if (curDraw && pendingPlacement) {
+        const minX = Math.min(curDraw.x1, curDraw.x2);
+        const minY = Math.min(curDraw.y1, curDraw.y2);
+        const rawW = Math.abs(curDraw.x2 - curDraw.x1);
+        const rawH = Math.abs(curDraw.y2 - curDraw.y1);
+        if (rawW >= 16 || rawH >= 16) {
+          const sx = snapVal(minX);
+          const sy = snapVal(minY);
+          const isDivider = pendingPlacement.partial.type === 'DIVIDER';
+          if (isDivider) {
+            const isHoriz = rawW >= rawH;
+            const sw = isHoriz ? Math.max(40, snapVal(rawW)) : 28;
+            const sh = isHoriz ? 28 : Math.max(40, snapVal(rawH));
+            onPlacePendingAt?.({ x: sx + sw / 2, y: sy + sh / 2 }, { x: sx, y: sy, width: sw, height: sh });
+          } else {
+            const sw = Math.max(48, snapVal(rawW));
+            const sh = Math.max(36, snapVal(rawH));
+            onPlacePendingAt?.({ x: sx + sw / 2, y: sy + sh / 2 }, { x: sx, y: sy, width: sw, height: sh });
+          }
+        } else {
+          onPlacePendingAt?.(worldForCursor);
+        }
+      }
     } else if (st.type === 'STROKE') {
       const strokePts = activeStrokeRef.current;
       if (toolMode === 'LASER') {
@@ -1051,11 +1115,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         activeStrokeRef.current = [];
         freehandLassoRef.current = [];
         boxRectRef.current = null;
+        drawBoxRectRef.current = null;
         erasedIdsRef.current.clear();
         setPendingConn(null);
         setActiveStroke([]);
         setFreehandLasso([]);
         setBoxRect(null);
+        setDrawBoxRect(null);
         setGuides([]);
         interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
       }}
@@ -1472,38 +1538,103 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         </svg>
       )}
 
-      {/* Live Placement Selector Ghost Preview + Prompt Banner */}
+      {/* Live Placement Selector Cursor + Drag-to-Draw Ghost Outline */}
       {pendingPlacement && (
         <>
-          {hoverWorld && (() => {
-            const pw = (pendingPlacement.partial.width ?? 220) * zoom;
-            const ph = (pendingPlacement.partial.height ?? 130) * zoom;
-            const sx = hoverWorld.x * zoom + pan.x - pw / 2;
-            const sy = hoverWorld.y * zoom + pan.y - ph / 2;
+          {drawBoxRect ? (() => {
+            const minX = Math.min(drawBoxRect.x1, drawBoxRect.x2);
+            const minY = Math.min(drawBoxRect.y1, drawBoxRect.y2);
+            const absW = Math.max(20, Math.abs(drawBoxRect.x2 - drawBoxRect.x1));
+            const absH = Math.max(20, Math.abs(drawBoxRect.y2 - drawBoxRect.y1));
+            const sx = minX * zoom + pan.x;
+            const sy = minY * zoom + pan.y;
+            const pw = absW * zoom;
+            const ph = absH * zoom;
             const color = pendingPlacement.partial.stickyFillHex || pendingPlacement.partial.colorHex || '#2888FA';
+            const sk = pendingPlacement.partial.type === 'SHAPE' ? pendingPlacement.partial.shapeKind : undefined;
+
             return (
               <div
                 style={{
                   transform: `translate(${sx}px, ${sy}px)`,
                   width: pw,
                   height: ph,
-                  borderColor: color,
-                  backgroundColor: `${color}1F`,
                 }}
-                className="absolute top-0 left-0 pointer-events-none z-40 rounded-xl border-2 border-dashed flex flex-col items-center justify-center p-2 text-center shadow-lg"
+                className="absolute top-0 left-0 pointer-events-none z-40"
               >
-                <span className="px-2 py-0.5 rounded-full bg-white/95 text-[#282C33] text-[11px] font-bold shadow-xs border border-[#DFE3E8]">
-                  Click to place {pendingPlacement.label}
+                {sk === 'CIRCLE' ? (
+                  <svg className="w-full h-full overflow-visible" viewBox={`0 0 ${absW} ${absH}`}>
+                    <ellipse
+                      cx={absW / 2}
+                      cy={absH / 2}
+                      rx={Math.max(2, absW / 2 - 2)}
+                      ry={Math.max(2, absH / 2 - 2)}
+                      fill={`${color}18`}
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  </svg>
+                ) : sk === 'DIAMOND' ? (
+                  <svg className="w-full h-full overflow-visible" viewBox={`0 0 ${absW} ${absH}`}>
+                    <polygon
+                      points={`${absW / 2},2 ${absW - 2},${absH / 2} ${absW / 2},${absH - 2} 2,${absH / 2}`}
+                      fill={`${color}18`}
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  </svg>
+                ) : sk === 'TRIANGLE' ? (
+                  <svg className="w-full h-full overflow-visible" viewBox={`0 0 ${absW} ${absH}`}>
+                    <polygon
+                      points={`${absW / 2},2 ${absW - 2},${absH - 2} 2,${absH - 2}`}
+                      fill={`${color}18`}
+                      stroke={color}
+                      strokeWidth={2}
+                      strokeDasharray="6 4"
+                    />
+                  </svg>
+                ) : (
+                  <div
+                    style={{
+                      borderColor: color,
+                      backgroundColor: `${color}18`,
+                      borderRadius: sk === 'PILL' ? 9999 : sk === 'ROUNDED_RECT' ? 12 : 4,
+                    }}
+                    className="w-full h-full border-2 border-dashed"
+                  />
+                )}
+                <span className="absolute -bottom-6 right-0 px-1.5 py-0.5 rounded bg-[#282C33] text-white text-[10px] font-mono shadow whitespace-nowrap">
+                  {Math.round(absW)} × {Math.round(absH)}
                 </span>
               </div>
             );
-          })()}
+          })() : hoverWorld ? (
+            <div
+              style={{
+                transform: `translate(${hoverWorld.x * zoom + pan.x + 14}px, ${hoverWorld.y * zoom + pan.y + 14}px)`,
+              }}
+              className="absolute top-0 left-0 pointer-events-none z-40 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/95 text-[#282C33] text-[11px] font-semibold shadow-lg border border-[#2888FA]/60 whitespace-nowrap"
+            >
+              <span className="w-2 h-2 rounded-full bg-[#2888FA]" />
+              <span>
+                {pendingPlacement.bulkLines?.length
+                  ? `Click to place ${pendingPlacement.label}`
+                  : `Drag to draw ${pendingPlacement.label}`}
+              </span>
+            </div>
+          ) : null}
 
           <div
             onPointerDown={(e) => e.stopPropagation()}
             className="absolute top-3 left-1/2 -translate-x-1/2 z-40 rounded-full bg-[#282C33] text-white px-4 py-1.5 text-xs font-semibold shadow-xl flex items-center gap-3"
           >
-            <span>Click anywhere on board to place <strong>{pendingPlacement.label}</strong></span>
+            <span>
+              {pendingPlacement.bulkLines?.length
+                ? `Click anywhere on board to place ${pendingPlacement.label}`
+                : `Click & drag on board to draw ${pendingPlacement.label}`}
+            </span>
             <button
               onClick={() => onCancelPendingPlacement?.()}
               className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-[11px]"

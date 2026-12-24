@@ -2084,8 +2084,10 @@ export function App() {
             label: 'Rounded',
             partial: {
               type: 'SHAPE',
-              title: 'Rounded',
+              title: '',
               shapeKind: 'ROUNDED_RECT',
+              fillHex: '#FFFFFF',
+              borderColorHex: '#334155',
               colorHex: '#2888FA',
               width: 175,
               height: 85,
@@ -2175,7 +2177,7 @@ export function App() {
           label: 'Process',
           partial: {
             type: 'SHAPE',
-            title: 'Process',
+            title: '',
             shapeKind: 'RECTANGLE',
             fillHex: '#FFFFFF',
             borderColorHex: '#334155',
@@ -2191,7 +2193,7 @@ export function App() {
           label: 'Decision',
           partial: {
             type: 'SHAPE',
-            title: 'Decision',
+            title: '',
             shapeKind: 'DIAMOND',
             fillHex: '#FFFFFF',
             borderColorHex: '#334155',
@@ -2207,7 +2209,7 @@ export function App() {
           label: 'Circle',
           partial: {
             type: 'SHAPE',
-            title: 'Circle',
+            title: '',
             shapeKind: 'CIRCLE',
             fillHex: '#FFFFFF',
             borderColorHex: '#334155',
@@ -3402,7 +3404,7 @@ export function App() {
                         label,
                         partial: {
                           type: 'SHAPE',
-                          title: label,
+                          title: '',
                           shapeKind: kind,
                           fillHex: '#FFFFFF',
                           borderColorHex: '#334155',
@@ -3739,7 +3741,7 @@ export function App() {
             onCancelPendingPlacement={() => setPendingPlacement(null)}
             onCancelCommentMode={() => setToolMode('SELECT')}
             onCancelConnectMode={() => setToolMode('SELECT')}
-            onPlacePendingAt={(worldPos) => {
+            onPlacePendingAt={(worldPos, bounds) => {
               if (!pendingPlacement) return;
               const p = pendingPlacement;
               setPendingPlacement(null);
@@ -3757,6 +3759,20 @@ export function App() {
                     x: startX + col * 230,
                     y: startY + row * 230,
                   });
+                });
+                return;
+              }
+              if (bounds) {
+                const isVertDivider = p.partial.type === 'DIVIDER' && bounds.height > bounds.width;
+                void addNode({
+                  ...p.partial,
+                  ...(p.partial.type === 'DIVIDER'
+                    ? { dividerOrientation: isVertDivider ? 'VERTICAL' : 'HORIZONTAL' }
+                    : {}),
+                  x: bounds.x,
+                  y: bounds.y,
+                  width: bounds.width,
+                  height: bounds.height,
                 });
                 return;
               }
@@ -3962,8 +3978,10 @@ export function App() {
               const h = sk === 'DIAMOND' ? 115 : 85;
               void addNode({
                 type: 'SHAPE',
-                title: shape.title || 'Process',
+                title: '',
                 shapeKind: sk,
+                fillHex: '#FFFFFF',
+                borderColorHex: '#334155',
                 colorHex: '#2888FA',
                 x: worldPos.x - w / 2,
                 y: worldPos.y - h / 2,
@@ -3976,7 +3994,7 @@ export function App() {
               const h = 85;
               const created = await addNode({
                 type: 'SHAPE',
-                title: 'Next Step',
+                title: '',
                 shapeKind: 'ROUNDED_RECT',
                 fillHex: '#FFFFFF',
                 borderColorHex: '#334155',
