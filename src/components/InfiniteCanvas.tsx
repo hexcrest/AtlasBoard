@@ -248,6 +248,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const wheelCommitTimerRef = useRef<number | null>(null);
   const liveNodesRef = useRef<CanvasNode[]>(nodes);
   liveNodesRef.current = nodes;
+  const wheelViewRef = useRef({ pan, zoom, onChangePanZoom, onCommitViewport });
+  wheelViewRef.current = { pan, zoom, onChangePanZoom, onCommitViewport };
   const activeStrokeRef = useRef<StrokePoint[]>([]);
   const freehandLassoRef = useRef<StrokePoint[]>([]);
   const boxRectRef = useRef<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
@@ -451,23 +453,39 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     [strokes, viewBounds],
   );
 
-  const handleWheel = (e: React.WheelEvent) => {
+  const handleWheelEvent = useRef((e: WheelEvent) => {
+    const targetEl = e.target as HTMLElement | null;
+    if (!e.ctrlKey && targetEl?.closest('.overflow-auto, .overflow-y-auto')) {
+      return;
+    }
     e.preventDefault();
-    const rect = containerRef.current?.getBoundingClientRect();
-    if (!rect) return;
+    e.stopPropagation();
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const { pan: curPan, zoom: curZoom, onChangePanZoom: updatePV, onCommitViewport: commitPV } = wheelViewRef.current;
     const lx = e.clientX - rect.left;
     const ly = e.clientY - rect.top;
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    const newZoom = Math.min(5, Math.max(0.05, zoom * factor));
-    const wx = (lx - pan.x) / zoom;
-    const wy = (ly - pan.y) / zoom;
-    onChangePanZoom({ x: lx - wx * newZoom, y: ly - wy * newZoom }, newZoom);
+    const clampedDelta = Math.max(-120, Math.min(120, e.deltaY));
+    const factor = e.ctrlKey ? Math.exp(-clampedDelta * 0.012) : e.deltaY < 0 ? 1.1 : 0.9;
+    const newZoom = Math.min(5, Math.max(0.05, curZoom * factor));
+    const wx = (lx - curPan.x) / curZoom;
+    const wy = (ly - curPan.y) / curZoom;
+    updatePV({ x: lx - wx * newZoom, y: ly - wy * newZoom }, newZoom);
     if (wheelCommitTimerRef.current !== null) clearTimeout(wheelCommitTimerRef.current);
     wheelCommitTimerRef.current = window.setTimeout(() => {
       wheelCommitTimerRef.current = null;
-      onCommitViewport();
+      commitPV();
     }, 250);
-  };
+  });
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const listener = (ev: WheelEvent) => handleWheelEvent.current(ev);
+    el.addEventListener('wheel', listener, { passive: false });
+    return () => el.removeEventListener('wheel', listener);
+  }, []);
 
   const handleBackgroundPointerDown = (e: React.PointerEvent) => {
     touchPointsRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -1100,7 +1118,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      onWheel={handleWheel}
       onPointerDown={(e) => {
         handleBackgroundPointerDown(e);
       }}
@@ -1167,7 +1184,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     ? 'crosshair'
                     : 'default',
       }}
-      className="relative flex-1 w-full h-full overflow-hidden touch-none"
+      className="relative flex-1 w-full h-full overflow-hidden touch-none select-none"
     >
       {/* SVG Vector Overlay for Connectors, Strokes, Guides, Box-Select, Pending Wire */}
       <svg className="absolute inset-0 w-full h-full pointer-events-none">

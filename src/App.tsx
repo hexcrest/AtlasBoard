@@ -1664,6 +1664,29 @@ export function App() {
     collabSessionRef.current?.sendTimer(next);
   }, [collabTimer]);
 
+  // Prevent browser page zoom (Ctrl+Wheel / trackpad pinch / Safari gestures) inside the Editor so ONLY the board zooms
+  useEffect(() => {
+    if (route.view !== 'document') return;
+    const preventBrowserWheelZoom = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+      }
+    };
+    const preventGesture = (e: Event) => {
+      e.preventDefault();
+    };
+    window.addEventListener('wheel', preventBrowserWheelZoom, { passive: false, capture: true });
+    window.addEventListener('gesturestart', preventGesture, { passive: false });
+    window.addEventListener('gesturechange', preventGesture, { passive: false });
+    window.addEventListener('gestureend', preventGesture, { passive: false });
+    return () => {
+      window.removeEventListener('wheel', preventBrowserWheelZoom, true);
+      window.removeEventListener('gesturestart', preventGesture);
+      window.removeEventListener('gesturechange', preventGesture);
+      window.removeEventListener('gestureend', preventGesture);
+    };
+  }, [route.view]);
+
   // Global keyboard shortcuts (only active in Document Editor)
   useEffect(() => {
     if (route.view !== 'document') return;
@@ -1743,6 +1766,23 @@ export function App() {
           const node = boardNodes.find((n) => n.id === presentationSlideIds[prev]);
           if (node) focusOnNode(node, 1.15);
         }
+        return;
+      }
+
+      // Allow Ctrl/Cmd +/-/0 board zoom & Ctrl+F anywhere in Editor without browser page zoom
+      if (mod && (e.key === '=' || e.key === '+' || e.code === 'Equal' || e.code === 'NumpadAdd')) {
+        e.preventDefault();
+        handleZoomStep(1.18);
+        return;
+      }
+      if (mod && (e.key === '-' || e.code === 'Minus' || e.code === 'NumpadSubtract')) {
+        e.preventDefault();
+        handleZoomStep(0.85);
+        return;
+      }
+      if (mod && (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0')) {
+        e.preventDefault();
+        handleResetZoom();
         return;
       }
 
@@ -2752,7 +2792,7 @@ export function App() {
     .toUpperCase();
 
   return (
-    <div className={`w-full h-dvh flex flex-col overflow-hidden ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#FAFBFC] text-[#282C33]'}`}>
+    <div className={`w-full h-dvh flex flex-col overflow-hidden touch-none ${darkTheme ? 'bg-[#1E1F22] text-slate-100' : 'bg-[#FAFBFC] text-[#282C33]'}`}>
       <input
         ref={imageInputRef}
         type="file"
