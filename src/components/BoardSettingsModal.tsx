@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Grid, Moon, Settings, Sliders, Sun, Users, X } from 'lucide-react';
+import { ExternalLink, Github, Grid, Heart, Moon, Settings, Sliders, Sun, Users, X } from 'lucide-react';
 import { ConnectorStyle, GridStyle } from '../types';
 import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
 
@@ -164,6 +164,52 @@ export const BoardSettingsModal: React.FC<BoardSettingsModalProps> = ({
               className="w-4 h-4 accent-[#FA7811]"
             />
           </label>
+        </div>
+
+        {/* Creator Credits */}
+        <div
+          className={`rounded-xl border p-3.5 flex flex-col gap-2 text-xs ${
+            darkTheme ? 'border-[#3F424B] bg-[#1E1F22]' : 'border-[#DFE3E8] bg-[#FAFBFC]'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className={`font-bold flex items-center gap-1.5 ${labelText}`}>
+              <Heart className="w-3.5 h-3.5 text-[#FA7811]" /> Credits
+            </span>
+            <span className="text-[11px] opacity-75">AtlasBoard Studio</span>
+          </div>
+          <p className="text-[12px]">
+            Created &amp; maintained by <strong className="font-bold">Subrata Das</strong>
+          </p>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <a
+              href="https://github.com/hexcrest"
+              target="_blank"
+              rel="noreferrer"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                darkTheme
+                  ? 'border-[#3F424B] bg-[#2B2D31] text-slate-100 hover:border-[#FA7811]'
+                  : 'border-[#CED4DB] bg-white text-[#282C33] hover:border-[#FA7811] hover:text-[#AB4200]'
+              }`}
+            >
+              <Github className="w-3.5 h-3.5" />
+              <span>github.com/hexcrest</span>
+              <ExternalLink className="w-3 h-3 opacity-70" />
+            </a>
+            <a
+              href="https://github.com/hexcrest/AtlasBoard"
+              target="_blank"
+              rel="noreferrer"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-semibold transition-colors ${
+                darkTheme
+                  ? 'border-[#3F424B] bg-[#2B2D31] text-slate-300 hover:border-[#2888FA]'
+                  : 'border-[#CED4DB] bg-white text-[#4B5563] hover:border-[#2888FA] hover:text-[#1071E5]'
+              }`}
+            >
+              <span>Source Repo</span>
+              <ExternalLink className="w-3 h-3 opacity-70" />
+            </a>
+          </div>
         </div>
 
         <div className="flex justify-end pt-1">

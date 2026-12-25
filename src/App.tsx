@@ -412,11 +412,11 @@ export function App() {
           });
         }
         let doc = bList.find((b) => b.id === initialRoute.documentId);
-        if (!doc) {
+        if (!doc || (initialRoute.isShare && initialRoute.shareData && (!user || initialRoute.sharePerm === 'VIEW'))) {
           const remote =
             (await fetchSharedBoardFromCloud(initialRoute.documentId)) ||
             (initialRoute.shareData ? await decodeSharePayload(initialRoute.shareData) : null);
-          if (remote) {
+          if (remote && (!doc || remote.updatedAt >= doc.updatedAt)) {
             doc = {
               ...remote.board,
               ownerId: resolvedUser?.id ?? remote.board.ownerId,
@@ -480,11 +480,11 @@ export function App() {
           setCurrentUser(activeUser);
         }
         let doc = allBoardsRef.current.find((b) => b.id === next.documentId);
-        if (!doc) {
+        if (!doc || (next.isShare && next.shareData && (!currentUser || next.sharePerm === 'VIEW'))) {
           const remote =
             (await fetchSharedBoardFromCloud(next.documentId)) ||
             (next.shareData ? await decodeSharePayload(next.shareData) : null);
-          if (remote) {
+          if (remote && (!doc || remote.updatedAt >= doc.updatedAt)) {
             doc = {
               ...remote.board,
               ownerId: activeUser?.id ?? remote.board.ownerId,

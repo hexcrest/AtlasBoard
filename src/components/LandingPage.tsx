@@ -32,7 +32,7 @@ const USE_CASES = [
     id: 'collab',
     title: 'Real-time team whiteboarding',
     desc: 'Co-create live with colored collaborator cursors, sticky notes, reactions, timers, and pinned canvas comments.',
-    bullets: ['Live collaborator cursors & dot voting', 'Laser pointer, 5m timer & emoji reactions', 'Shareable board links & 6-digit Join IDs'],
+    bullets: ['Live collaborator cursors & dot voting', 'Laser pointer, 5m timer & emoji reactions', 'View-only & editable shareable board links'],
     tools: ['Live Cursors', 'Reactions', 'Comments'],
   },
   {
@@ -535,7 +535,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div>
             <AtlasWordmark dark />
             <p className="mt-2 text-[11px]">
-              Free, real-time online whiteboard & intelligent diagramming workspace powered by Google Drive.
+              Free, real-time online whiteboard &amp; intelligent diagramming workspace · Built by{' '}
+              <a
+                href="https://github.com/hexcrest"
+                target="_blank"
+                rel="noreferrer"
+                className="text-white font-semibold hover:underline"
+              >
+                Subrata Das (github.com/hexcrest)
+              </a>
             </p>
           </div>
           <div className="flex flex-wrap gap-6">
@@ -560,9 +568,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             >
               Templates
             </button>
+            <a href="https://github.com/hexcrest/AtlasBoard" target="_blank" rel="noreferrer" className="hover:text-white">GitHub</a>
             <a href="/privacy.html" className="hover:text-white">Privacy Policy</a>
             <a href="/terms.html" className="hover:text-white">Terms</a>
-            <button onClick={() => onGoLogin()} className="hover:text-white">Sign in with Google</button>
+            <button onClick={() => onGoLogin()} className="hover:text-white">Sign in / Sign up</button>
           </div>
         </div>
       </footer>

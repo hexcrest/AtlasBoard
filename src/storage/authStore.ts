@@ -1,6 +1,7 @@
 import { AuthProviderKind, Board, Folder, UserAccount, generateJoinCode, uid } from '../types';
 import { dbStore } from './indexedDb';
 import { STARTER_TEMPLATES, createWelcomeBoard } from '../utils/templates';
+import { getSupabaseClient } from '../services/realtimeCollab';
 
 const SESSION_KEY = 'atlasboard_session_uid';
 const AVATAR_COLORS = ['#FA7811', '#635DFF', '#2888FA', '#10B981', '#B723F6', '#EB5A00'];
@@ -68,9 +69,53 @@ export async function registerUser(params: {
   rememberMe: boolean;
 }): Promise<UserAccount> {
   const cleanEmail = params.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (params.provider === 'email') {
+    if (!params.password || params.password.length < 6) {
+      throw new Error('Password must be at least 6 characters.');
+    }
+    const client = getSupabaseClient();
+    if (client) {
+      const { data, error } = await client.auth.signUp({
+        email: cleanEmail,
+        password: params.password,
+        options: {
+          data: {
+            full_name: params.name.trim() || cleanEmail.split('@')[0] || 'AtlasBoard User',
+          },
+        },
+      });
+      if (error) {
+        throw new Error(error.message);
+      }
+      if (!data.session) {
+        throw new Error('Account created! Please check your email inbox to confirm your address, then log in.');
+      }
+      const now = Date.now();
+      const cloudId = data.user?.id || uid();
+      const existingByEmail = await findUserByEmail(cleanEmail);
+      const user: UserAccount = {
+        id: existingByEmail?.id ?? cloudId,
+        email: cleanEmail,
+        name: params.name.trim() || existingByEmail?.name || cleanEmail.split('@')[0] || 'AtlasBoard User',
+        provider: 'email',
+        workspaceName: existingByEmail?.workspaceName || 'Personal Workspace',
+        plan: 'Free',
+        avatarColor: existingByEmail?.avatarColor || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+        createdAt: existingByEmail?.createdAt ?? now,
+        lastLoginAt: now,
+      };
+      await dbStore.saveUser(user);
+      persistSession(user.id, params.rememberMe);
+      return user;
+    }
+  }
+
   const existing = await findUserByEmail(cleanEmail);
   if (existing) {
-    throw new Error('An account with this work email already exists. Please log in.');
+    throw new Error('An account with this email already exists. Please log in.');
   }
   const now = Date.now();
   const salt = uid();
@@ -101,12 +146,50 @@ export async function loginWithPassword(params: {
   password: string;
   rememberMe: boolean;
 }): Promise<UserAccount> {
-  const user = await findUserByEmail(params.email);
+  const cleanEmail = params.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    throw new Error('Please enter a valid email address.');
+  }
+  if (!params.password) {
+    throw new Error('Please enter your password.');
+  }
+
+  const client = getSupabaseClient();
+  if (client) {
+    const { data, error } = await client.auth.signInWithPassword({
+      email: cleanEmail,
+      password: params.password,
+    });
+    if (error) {
+      throw new Error(error.message);
+    }
+    const now = Date.now();
+    const existing = await findUserByEmail(cleanEmail);
+    const metaName =
+      (data.user?.user_metadata?.full_name as string | undefined) ||
+      (data.user?.user_metadata?.name as string | undefined);
+    const user: UserAccount = {
+      id: existing?.id ?? data.user?.id ?? uid(),
+      email: cleanEmail,
+      name: metaName?.trim() || existing?.name || cleanEmail.split('@')[0] || 'AtlasBoard User',
+      provider: 'email',
+      workspaceName: existing?.workspaceName || 'Personal Workspace',
+      plan: 'Free',
+      avatarColor: existing?.avatarColor || AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+      createdAt: existing?.createdAt ?? now,
+      lastLoginAt: now,
+    };
+    await dbStore.saveUser(user);
+    persistSession(user.id, params.rememberMe);
+    return user;
+  }
+
+  const user = await findUserByEmail(cleanEmail);
   if (!user) {
-    throw new Error('No account found for this work email.');
+    throw new Error('No account found for this email ID on this browser. Switch to Sign Up to create one.');
   }
   if (!user.passwordHash || !user.passwordSalt) {
-    throw new Error(`This account uses ${user.provider} sign-in or passwordless email.`);
+    throw new Error(`This account uses ${user.provider} sign-in.`);
   }
   const computed = await hashPassword(params.password, user.passwordSalt);
   if (computed !== user.passwordHash) {
