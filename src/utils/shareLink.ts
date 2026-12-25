@@ -37,10 +37,11 @@ export async function encodeSharePayload(snapshot: CloudBoardSnapshot): Promise<
   if (typeof CompressionStream !== 'undefined') {
     try {
       const cs = new CompressionStream('deflate-raw');
+      const bufPromise = new Response(cs.readable).arrayBuffer();
       const writer = cs.writable.getWriter();
       await writer.write(jsonBytes);
       await writer.close();
-      const buf = await new Response(cs.readable).arrayBuffer();
+      const buf = await bufPromise;
       return `z.${bytesToBase64Url(new Uint8Array(buf))}`;
     } catch {
       // fallback to plain base64url
@@ -58,10 +59,11 @@ export async function decodeSharePayload(token: string): Promise<CloudBoardSnaps
       const copy = new Uint8Array(compressed.byteLength);
       copy.set(compressed);
       const ds = new DecompressionStream('deflate-raw');
+      const bufPromise = new Response(ds.readable).arrayBuffer();
       const writer = ds.writable.getWriter();
       await writer.write(copy);
       await writer.close();
-      const buf = await new Response(ds.readable).arrayBuffer();
+      const buf = await bufPromise;
       rawJson = new TextDecoder().decode(buf);
     } else if (token.startsWith('p.')) {
       rawJson = new TextDecoder().decode(base64UrlToBytes(token.slice(2)));
@@ -104,7 +106,10 @@ export function buildBoardShareUrl(
 export async function copyTextReliable(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
+      await Promise.race([
+        navigator.clipboard.writeText(text),
+        new Promise((_, reject) => window.setTimeout(() => reject(new Error('clipboard timeout')), 350)),
+      ]);
       return true;
     }
   } catch {

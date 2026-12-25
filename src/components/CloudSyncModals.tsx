@@ -256,13 +256,17 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
 
   useEffect(() => {
     let cancelled = false;
+    const permSlug = permission === 'VIEW' ? 'view' : 'edit';
+    const immediateBase =
+      typeof window !== 'undefined' ? `${window.location.origin}/#/document/${board.id}?share=1&perm=${permSlug}` : '';
+    if (immediateBase) setShareUrl(immediateBase);
     void onGenerateShareUrl(permission).then((url) => {
       if (!cancelled && url) setShareUrl(url);
     });
     return () => {
       cancelled = true;
     };
-  }, [permission, onGenerateShareUrl]);
+  }, [board.id, permission, onGenerateShareUrl]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -279,8 +283,8 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
     setBusy(true);
     try {
       const url = await onGenerateShareUrl(permission);
-      setShareUrl(url);
-      await copyTextReliable(url);
+      if (url) setShareUrl(url);
+      await copyTextReliable(url || shareUrl);
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } finally {

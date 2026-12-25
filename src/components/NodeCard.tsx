@@ -723,9 +723,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                       e.stopPropagation();
                       if (e.key === 'Escape') {
                         e.preventDefault();
-                        cancelEditRef.current = true;
-                        setInlineTitle(node.title);
-                        setInlineEditing(false);
+                        (e.target as HTMLTextAreaElement).blur();
                       } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         e.preventDefault();
                         (e.target as HTMLTextAreaElement).blur();
