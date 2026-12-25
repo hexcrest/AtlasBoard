@@ -14,6 +14,7 @@ import {
   Focus,
   FolderOpen,
   GripVertical,
+  LayoutGrid,
   Link2,
   Lock,
   Maximize2,
@@ -1623,6 +1624,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
               for (const n of nodes) {
                 if (activeSet.has(n.id) && !n.locked) origins.set(n.id, { x: n.x, y: n.y, w: n.width, h: n.height });
               }
+              // When dragging a Frame/Container, also move all unlocked items enclosed inside it
+              for (const n of nodes) {
+                if (n.type !== 'FRAME' || !activeSet.has(n.id) || n.locked) continue;
+                for (const child of nodes) {
+                  if (child.id === n.id || child.type === 'FRAME' || child.locked || origins.has(child.id)) continue;
+                  const cx = child.x + child.width / 2;
+                  const cy = child.y + child.height / 2;
+                  if (cx >= n.x && cx <= n.x + n.width && cy >= n.y && cy <= n.y + n.height) {
+                    origins.set(child.id, { x: child.x, y: child.y, w: child.width, h: child.height });
+                  }
+                }
+              }
               if (origins.size === 0) return;
               interactionRef.current = {
                 type: 'DRAG_NODE',
@@ -2647,6 +2660,209 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     <ToolTooltip label="Larger Text" shortcut="]">
                       <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                         A+
+                      </button>
+                    </ToolTooltip>
+                  </>
+                )}
+
+                {/* FRAME / CONTAINER SETTINGS (Lucidchart Frame Toolbar) */}
+                {singleSelected.type === 'FRAME' && (
+                  <>
+                    <ToolTooltip label="Rename Frame (or double-click title)">
+                      <button
+                        onClick={() => {
+                          if (singleSelected.locked) return;
+                          onStartInlineEdit?.(singleSelected.id);
+                        }}
+                        disabled={singleSelected.locked}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Rename
+                      </button>
+                    </ToolTooltip>
+
+                    <select
+                      aria-label="Frame Size Preset"
+                      disabled={singleSelected.locked}
+                      value="custom"
+                      onChange={(e) => {
+                        const presetMap: Record<string, { w: number; h: number }> = {
+                          '16:9': { w: 960, h: 540 },
+                          '4:3': { w: 800, h: 600 },
+                          desktop: { w: 1024, h: 640 },
+                          mobile: { w: 375, h: 720 },
+                          a4: { w: 595, h: 842 },
+                        };
+                        const dim = presetMap[e.target.value];
+                        if (dim) {
+                          onUpdateSingleNode?.({ ...singleSelected, width: dim.w, height: dim.h, updatedAt: Date.now() }, true);
+                        }
+                      }}
+                      className={`px-1.5 py-1 rounded-lg border text-[11px] font-medium outline-none disabled:opacity-40 ${
+                        darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-[#FAFBFC] border-[#DFE3E8] text-[#282C33]'
+                      }`}
+                    >
+                      <option value="custom">Size…</option>
+                      <option value="16:9">16:9 (960×540)</option>
+                      <option value="4:3">4:3 (800×600)</option>
+                      <option value="desktop">Desktop (1024×640)</option>
+                      <option value="mobile">Mobile (375×720)</option>
+                      <option value="a4">A4 (595×842)</option>
+                    </select>
+
+                    {/* Frame Background Fill */}
+                    <div className="relative">
+                      <ToolTooltip label="Frame Fill" disabled={showFillColorMenu}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowFillColorMenu((v) => !v);
+                            setShowBorderColorMenu(false);
+                            setShowBorderMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
+                          aria-label="Frame Fill Color"
+                        >
+                          <span
+                            style={{ backgroundColor: singleSelected.fillHex || '#FFFFFF' }}
+                            className="w-3.5 h-3.5 rounded-full border border-slate-400 shadow-xs"
+                          />
+                          <span className="text-[11px] font-medium">Fill</span>
+                        </button>
+                      </ToolTooltip>
+                      {showFillColorMenu && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {['rgba(255,255,255,0.55)', 'transparent', '#FFFFFF', '#F8FAFC', '#EFF6FF', '#FFF7ED', '#F0FDF4', '#FEF2F2', '#FAF5FF', ...paletteColors.slice(0, 9)].map((hex) => (
+                            <button
+                              key={`frame-fill-${hex}`}
+                              onClick={() => {
+                                onUpdateSingleNode?.({ ...singleSelected, fillHex: hex, updatedAt: Date.now() }, true);
+                                setShowFillColorMenu(false);
+                              }}
+                              style={hex === 'transparent' ? undefined : { backgroundColor: hex }}
+                              aria-label={`Frame Fill ${hex}`}
+                              title={hex === 'transparent' ? 'Transparent' : hex}
+                              className={`w-6 h-6 rounded-md border border-black/20 hover:scale-110 transition-transform ${
+                                hex === 'transparent' ? 'bg-white relative overflow-hidden after:content-[""] after:absolute after:inset-0 after:border-b-2 after:border-rose-500 after:-rotate-45' : ''
+                              }`}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Frame Border Color */}
+                    <div className="relative">
+                      <ToolTooltip label="Frame Border" disabled={showBorderColorMenu}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowBorderColorMenu((v) => !v);
+                            setShowFillColorMenu(false);
+                            setShowBorderMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
+                          aria-label="Frame Border Color"
+                        >
+                          <span
+                            style={{ borderColor: singleSelected.borderColorHex || '#94A3B8' }}
+                            className="w-3.5 h-3.5 rounded-full border-[2.5px] bg-transparent"
+                          />
+                          <span className="text-[11px] font-medium">Border</span>
+                        </button>
+                      </ToolTooltip>
+                      {showBorderColorMenu && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {['#94A3B8', '#475569', '#18191D', '#2888FA', '#FA7811', '#10B981', '#635DFF', '#FB7185', ...paletteColors.slice(0, 10)].map((hex) => (
+                            <button
+                              key={`frame-border-${hex}`}
+                              onClick={() => {
+                                onUpdateSingleNode?.({ ...singleSelected, borderColorHex: hex, colorHex: hex, updatedAt: Date.now() }, true);
+                                setShowBorderColorMenu(false);
+                              }}
+                              style={{ backgroundColor: hex }}
+                              aria-label={`Frame Border ${hex}`}
+                              className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Frame Border Style */}
+                    <div className="relative">
+                      <ToolTooltip label="Border Line Style" disabled={showBorderMenu}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowBorderMenu((v) => !v);
+                            setShowFillColorMenu(false);
+                            setShowBorderColorMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold disabled:opacity-40"
+                          aria-label="Frame Border Style"
+                        >
+                          ○
+                        </button>
+                      </ToolTooltip>
+                      {showBorderMenu && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-32 rounded-xl border shadow-2xl p-1.5 flex flex-col gap-0.5 text-xs ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {(['solid', 'dashed', 'dotted', 'none'] as const).map((bs) => (
+                            <button
+                              key={bs}
+                              onClick={() => {
+                                onUpdateSingleNode?.({ ...singleSelected, borderStyle: bs, updatedAt: Date.now() }, true);
+                                setShowBorderMenu(false);
+                              }}
+                              className={`w-full px-2 py-1 rounded text-left capitalize ${
+                                darkTheme ? 'hover:bg-slate-800' : 'hover:bg-[#FAFBFC]'
+                              } ${(singleSelected.borderStyle || 'solid') === bs ? 'font-bold text-[#2888FA]' : ''}`}
+                            >
+                              {bs}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {onGridLayoutFrame && (
+                      <ToolTooltip label="Auto-arrange cards inside frame">
+                        <button
+                          onClick={() => onGridLayoutFrame(singleSelected)}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5 text-[#4B5563]" /> Grid
+                        </button>
+                      </ToolTooltip>
+                    )}
+
+                    <ToolTooltip label="Open as Sub-Board">
+                      <button
+                        onClick={() => onOpenSubBoard(singleSelected)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 text-[#2888FA]"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" /> Sub-Board
+                      </button>
+                    </ToolTooltip>
+
+                    <ToolTooltip label={singleSelected.locked ? 'Unlock Frame' : 'Lock Frame'}>
+                      <button
+                        onClick={() =>
+                          onUpdateSingleNode?.({ ...singleSelected, locked: !singleSelected.locked, updatedAt: Date.now() }, true)
+                        }
+                        className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${singleSelected.locked ? 'text-[#FA7811]' : ''}`}
+                        aria-label="Lock Frame"
+                      >
+                        {singleSelected.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
                       </button>
                     </ToolTooltip>
                   </>

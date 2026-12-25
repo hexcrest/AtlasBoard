@@ -213,9 +213,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
     : isSticky
       ? node.stickyFillHex!
       : isFrameNode
-        ? darkTheme
-          ? '#23252A'
-          : '#FFFFFF'
+        ? node.fillHex || (darkTheme ? 'rgba(35, 37, 42, 0.55)' : 'rgba(255, 255, 255, 0.55)')
         : node.type === 'SHAPE'
           ? shapeFill
           : darkTheme
@@ -229,9 +227,9 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       : isSticky
         ? 'rgba(15,23,42,0.12)'
         : isFrameNode
-          ? darkTheme
-            ? '#64748B'
-            : '#18191D'
+          ? node.borderStyle === 'none'
+            ? 'transparent'
+            : node.borderColorHex || (darkTheme ? '#64748B' : '#94A3B8')
           : darkTheme
             ? '#3F424B'
             : '#DCE2EC';
@@ -337,10 +335,13 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       }}
       onDoubleClick={(e) => {
         e.stopPropagation();
-        if (node.type === 'FRAME') onOpenSubBoard(node);
-        else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
+        if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
         else if (readOnly || node.locked) return;
-        else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
+        else if (node.type === 'FRAME') {
+          cancelEditRef.current = false;
+          setInlineTitle(node.title || 'Frame 1');
+          setInlineEditing(true);
+        } else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
           const isPlaceholderTitle = node.title === 'Type something' || node.title === 'Double-click to edit sticky note';
           const isPlaceholderBody = node.content === 'Double-click to edit sticky note';
           cancelEditRef.current = false;
@@ -350,11 +351,11 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         } else onOpenEditor(node.id);
       }}
     >
-      {/* Lucidchart Dark Floating Frame Label Pill (image8.png) */}
+      {/* Lucidchart Editable Top-Left Frame Title Pill */}
       {isFrameNode && (
         <div
           onPointerDown={(e) => {
-            if (e.button === 0 && !node.locked) {
+            if (e.button === 0 && !node.locked && !readOnly && !inlineEditing) {
               e.stopPropagation();
               onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
               onDragStartNode(node.id, e);
@@ -362,11 +363,49 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           }}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            onOpenEditor(node.id);
+            if (readOnly || node.locked) return;
+            cancelEditRef.current = false;
+            setInlineTitle(node.title || 'Frame 1');
+            setInlineEditing(true);
           }}
-          className="absolute -top-6 left-0 px-2.5 py-0.5 rounded-t bg-[#0F1115] text-white text-[12px] font-medium shadow-xs cursor-grab active:cursor-grabbing flex items-center gap-1.5 z-20"
+          style={{
+            backgroundColor: isSelected
+              ? '#2888FA'
+              : node.borderColorHex && node.borderColorHex !== '#94A3B8'
+                ? node.borderColorHex
+                : darkTheme
+                  ? '#334155'
+                  : '#475569',
+          }}
+          className="absolute -top-6 left-0 px-2.5 py-0.5 rounded-t text-white text-[12px] font-medium shadow-xs cursor-grab active:cursor-grabbing flex items-center gap-1.5 z-20"
         >
-          <span>{node.title || 'Frame 1'}</span>
+          {inlineEditing ? (
+            <input
+              autoFocus
+              value={inlineTitle}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setInlineTitle(e.target.value)}
+              onKeyDown={(e) => {
+                e.stopPropagation();
+                if (e.key === 'Enter' || e.key === 'Escape') {
+                  e.preventDefault();
+                  (e.target as HTMLInputElement).blur();
+                }
+              }}
+              onBlur={() => {
+                setInlineEditing(false);
+                const clean = inlineTitle.trim() || 'Frame 1';
+                if (clean !== node.title) {
+                  onUpdateNode({ ...node, title: clean, updatedAt: Date.now() }, true);
+                }
+              }}
+              className="w-36 bg-white/20 text-white placeholder-white/70 rounded px-1 outline-none text-[12px]"
+            />
+          ) : (
+            <span>{node.title || 'Frame 1'}</span>
+          )}
           {node.locked && <Lock className="w-3 h-3 opacity-80" />}
         </div>
       )}
@@ -397,7 +436,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         style={{
           backgroundColor: isCustomVectorShape ? 'transparent' : cardBg,
           borderColor: isCustomVectorShape ? 'transparent' : borderColor,
-          borderWidth: isCustomVectorShape || isTextNode ? 0 : isFrameNode ? 2 : 1,
+          borderStyle: isFrameNode ? (node.borderStyle || 'solid') : undefined,
+          borderWidth: isCustomVectorShape || isTextNode ? 0 : isFrameNode ? (node.borderStyle === 'none' ? 0 : 1.5) : 1,
           borderRadius: isCustomVectorShape
             ? 0
             : isCircle
@@ -405,7 +445,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               : isSticky
                 ? `${3 * uiScale}px`
                 : isFrameNode
-                  ? '2px'
+                  ? '4px'
                   : `${8 * uiScale}px`,
         }}
         className={`w-full h-full flex flex-col ${
@@ -1141,8 +1181,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     </div>
                   )}
 
-                  {/* Bottom-right Lucidchart "Grid layout" button inside Frame (image8.png) */}
-                  {(ck === 'FRAME' || ck === 'GRID_FRAME' || ck === 'CONTAINER') && (
+                  {/* Bottom-right Lucidchart "Grid layout" button inside Frame */}
+                  {!readOnly && (ck === 'FRAME' || ck === 'GRID_FRAME' || ck === 'CONTAINER') && (
                     <button
                       onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {

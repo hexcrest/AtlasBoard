@@ -8,7 +8,7 @@ import {
   Eraser,
   Eye,
   FileText,
-  FolderPlus,
+  Frame as FrameIcon,
   HelpCircle,
   Highlighter,
   History,
@@ -2398,17 +2398,20 @@ export function App() {
       } else if (key === 'f') {
         e.preventDefault();
         closeAllToolPopovers();
+        const nextIdx = boardNodes.filter((n) => n.type === 'FRAME').length + 1;
         setPendingPlacement({
-          label: 'Frame 1',
+          label: `Frame ${nextIdx}`,
           partial: {
             type: 'FRAME',
-            title: 'Frame 1',
+            title: `Frame ${nextIdx}`,
             containerKind: 'FRAME',
-            content: 'Double-click to open nested sub-board',
+            content: '',
             shapeKind: 'FRAME',
-            colorHex: '#18191D',
-            width: 460,
-            height: 320,
+            fillHex: 'rgba(255,255,255,0.55)',
+            borderColorHex: '#94A3B8',
+            colorHex: '#64748B',
+            width: 640,
+            height: 420,
           },
         });
       } else if (key === 'i') {
@@ -3588,7 +3591,7 @@ export function App() {
                 )}
               </div>
 
-              {/* Frames & Structured Containers Menu (image3.png) */}
+              {/* Frames & Structured Containers Menu (Lucidchart-style) */}
               <div className="relative">
                 <ToolTooltip label="Frames & Containers" shortcut="F / Shift+F" position="right" disabled={showFramePopover}>
                   <button
@@ -3604,21 +3607,30 @@ export function App() {
                         : 'hover:bg-slate-500/15'
                     }`}
                   >
-                    <FolderPlus className="w-4 h-4" />
+                    <FrameIcon className="w-4 h-4" />
                   </button>
                 </ToolTooltip>
                 {showFramePopover && (
                   <LucidFrameMenu
                     onArmContainer={(item) => {
+                      const frameCount = boardNodes.filter((n) => n.type === 'FRAME').length + 1;
+                      const defaultTitle =
+                        item.kind === 'FRAME'
+                          ? item.defaultTitle && item.defaultTitle !== 'Frame'
+                            ? `${item.defaultTitle} ${frameCount}`
+                            : `Frame ${frameCount}`
+                          : item.defaultTitle || item.label;
                       setPendingPlacement({
                         label: item.label,
                         partial: {
                           type: 'FRAME',
-                          title: item.kind === 'FRAME' ? 'Frame 1' : item.label,
+                          title: defaultTitle,
                           containerKind: item.kind,
-                          content: 'Double-click to open nested sub-board',
+                          content: '',
                           shapeKind: 'FRAME',
-                          colorHex: '#18191D',
+                          fillHex: item.kind === 'FRAME' || item.kind === 'GRID_FRAME' ? 'rgba(255,255,255,0.55)' : '#FFFFFF',
+                          borderColorHex: '#94A3B8',
+                          colorHex: '#64748B',
                           width: item.w,
                           height: item.h,
                         },

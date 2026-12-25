@@ -11,6 +11,7 @@ import {
   FileText,
   Film,
   Flame,
+  Frame as FrameIcon,
   Grid,
   Hand,
   Highlighter,
@@ -19,11 +20,13 @@ import {
   LayoutGrid,
   MessageCircleMore,
   Mic,
+  Monitor,
   MousePointer2,
   Paintbrush,
   PenTool,
   Plus,
   Search,
+  Smartphone,
   Smile,
   Sparkles,
   Square,
@@ -537,58 +540,98 @@ export const LucidLineMenu: React.FC<{
   );
 };
 
-/* ---------- 5. Frames & Structured Containers Menu (image3.png) ---------- */
-export const LUCID_CONTAINER_ITEMS: Array<{
+/* ---------- 5. Frames & Structured Containers Menu (Lucidchart-style) ---------- */
+export interface LucidContainerPresetItem {
   kind: ContainerKind;
+  section: 'FRAMES' | 'CONTAINERS';
   label: string;
+  defaultTitle?: string;
   shortcut?: string;
+  sizeBadge?: string;
   w: number;
   h: number;
   icon: React.ReactNode;
-}> = [
-  { kind: 'FRAME', label: 'Frame', shortcut: 'F', w: 460, h: 320, icon: <Grid className="w-4 h-4" /> },
-  { kind: 'GRID_FRAME', label: 'Grid layout frame', w: 500, h: 340, icon: <LayoutGrid className="w-4 h-4" /> },
-  { kind: 'CONTAINER', label: 'Container', w: 360, h: 240, icon: <Square className="w-4 h-4" /> },
-  { kind: 'TEXTPAD', label: 'Textpad', w: 300, h: 260, icon: <FileText className="w-4 h-4" /> },
-  { kind: 'DYNAMIC_TABLE', label: 'Dynamic Table', w: 420, h: 240, icon: <Table2 className="w-4 h-4" /> },
-  { kind: 'TABLE', label: 'Table', w: 380, h: 210, icon: <Table2 className="w-4 h-4" /> },
-  { kind: 'TIMELINE', label: 'Timeline', w: 520, h: 180, icon: <Calendar className="w-4 h-4" /> },
-  { kind: 'MIND_MAP', label: 'Mind Map', w: 320, h: 190, icon: <Sparkles className="w-4 h-4" /> },
-  { kind: 'SWIMLANE', label: 'Swim lane', w: 480, h: 260, icon: <Layers className="w-4 h-4" /> },
-  { kind: 'MULTILANE_POOL', label: 'Multilane pool', w: 520, h: 320, icon: <Layers className="w-4 h-4" /> },
-  { kind: 'SMART_CONTAINER', label: 'Smart Container', w: 400, h: 260, icon: <LayoutGrid className="w-4 h-4" /> },
+}
+
+export const LUCID_CONTAINER_ITEMS: LucidContainerPresetItem[] = [
+  { kind: 'FRAME', section: 'FRAMES', label: 'Frame (Drag or Click)', defaultTitle: 'Frame', shortcut: 'F', w: 640, h: 420, icon: <FrameIcon className="w-4 h-4 text-[#2888FA]" /> },
+  { kind: 'FRAME', section: 'FRAMES', label: 'Presentation 16:9', defaultTitle: 'Slide 16:9', sizeBadge: '960×540', w: 960, h: 540, icon: <Monitor className="w-4 h-4" /> },
+  { kind: 'FRAME', section: 'FRAMES', label: 'Slide 4:3', defaultTitle: 'Slide 4:3', sizeBadge: '800×600', w: 800, h: 600, icon: <Monitor className="w-4 h-4" /> },
+  { kind: 'FRAME', section: 'FRAMES', label: 'Desktop Screen', defaultTitle: 'Desktop', sizeBadge: '1024×640', w: 1024, h: 640, icon: <Monitor className="w-4 h-4" /> },
+  { kind: 'FRAME', section: 'FRAMES', label: 'Mobile Device', defaultTitle: 'Mobile', sizeBadge: '375×720', w: 375, h: 720, icon: <Smartphone className="w-4 h-4" /> },
+  { kind: 'FRAME', section: 'FRAMES', label: 'A4 Document', defaultTitle: 'A4 Page', sizeBadge: '595×842', w: 595, h: 842, icon: <FileText className="w-4 h-4" /> },
+  { kind: 'GRID_FRAME', section: 'FRAMES', label: 'Grid layout frame', defaultTitle: 'Grid Frame', w: 600, h: 400, icon: <LayoutGrid className="w-4 h-4" /> },
+  { kind: 'CONTAINER', section: 'CONTAINERS', label: 'Container', w: 400, h: 260, icon: <Square className="w-4 h-4" /> },
+  { kind: 'SWIMLANE', section: 'CONTAINERS', label: 'Swim lane', w: 520, h: 280, icon: <Layers className="w-4 h-4" /> },
+  { kind: 'MULTILANE_POOL', section: 'CONTAINERS', label: 'Multilane pool', w: 560, h: 360, icon: <Layers className="w-4 h-4" /> },
+  { kind: 'TABLE', section: 'CONTAINERS', label: 'Table', w: 420, h: 220, icon: <Table2 className="w-4 h-4" /> },
+  { kind: 'DYNAMIC_TABLE', section: 'CONTAINERS', label: 'Dynamic Table', w: 460, h: 260, icon: <Table2 className="w-4 h-4" /> },
+  { kind: 'TIMELINE', section: 'CONTAINERS', label: 'Timeline', w: 560, h: 190, icon: <Calendar className="w-4 h-4" /> },
+  { kind: 'MIND_MAP', section: 'CONTAINERS', label: 'Mind Map', w: 340, h: 200, icon: <Sparkles className="w-4 h-4" /> },
+  { kind: 'TEXTPAD', section: 'CONTAINERS', label: 'Textpad', w: 320, h: 260, icon: <FileText className="w-4 h-4" /> },
+  { kind: 'SMART_CONTAINER', section: 'CONTAINERS', label: 'Smart Container', w: 420, h: 280, icon: <Grid className="w-4 h-4" /> },
 ];
 
 export const LucidFrameMenu: React.FC<{
-  onArmContainer: (item: (typeof LUCID_CONTAINER_ITEMS)[number]) => void;
+  onArmContainer: (item: LucidContainerPresetItem) => void;
   onClose: () => void;
-}> = ({ onArmContainer, onClose }) => (
-  <div
-    onPointerDown={(e) => e.stopPropagation()}
-    className="absolute left-12 bottom-0 z-[70] w-56 max-h-[calc(100dvh-110px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-1.5 text-[13px]"
-  >
-    {LUCID_CONTAINER_ITEMS.map((item) => (
-      <button
-        key={item.kind}
-        onClick={() => {
-          onArmContainer(item);
-          onClose();
-        }}
-        className="w-full px-3.5 py-2 hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
-      >
-        <span className="flex items-center gap-2.5 text-[#374151]">
-          {item.icon}
-          <span>{item.label}</span>
-        </span>
-        {item.shortcut && (
-          <kbd className="px-1.5 py-0.5 rounded bg-[#F2F3F5] border border-[#E5E7EB] text-[10px] font-mono text-[#6B7280]">
-            {item.shortcut}
-          </kbd>
-        )}
-      </button>
-    ))}
-  </div>
-);
+}> = ({ onArmContainer, onClose }) => {
+  const frameItems = LUCID_CONTAINER_ITEMS.filter((i) => i.section === 'FRAMES');
+  const containerItems = LUCID_CONTAINER_ITEMS.filter((i) => i.section === 'CONTAINERS');
+
+  return (
+    <div
+      onPointerDown={(e) => e.stopPropagation()}
+      className="absolute left-12 top-1/2 -translate-y-1/2 z-[70] w-64 max-h-[calc(100dvh-130px)] overflow-y-auto rounded-xl bg-white text-[#282C33] border border-[#DFE3E8] shadow-2xl py-2 text-[12.5px]"
+    >
+      <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+        Frames (Draw or Click)
+      </div>
+      {frameItems.map((item) => (
+        <button
+          key={`${item.kind}-${item.label}`}
+          onClick={() => {
+            onArmContainer(item);
+            onClose();
+          }}
+          className="w-full px-3.5 py-1.5 hover:bg-[#FFF7ED] flex items-center justify-between gap-2 text-left"
+        >
+          <span className="flex items-center gap-2.5 text-[#374151] min-w-0">
+            {item.icon}
+            <span className="truncate">{item.label}</span>
+          </span>
+          {item.shortcut ? (
+            <kbd className="px-1.5 py-0.5 rounded bg-[#F2F3F5] border border-[#E5E7EB] text-[10px] font-mono text-[#6B7280] shrink-0">
+              {item.shortcut}
+            </kbd>
+          ) : item.sizeBadge ? (
+            <span className="text-[10px] font-mono text-[#9CA3AF] shrink-0">{item.sizeBadge}</span>
+          ) : null}
+        </button>
+      ))}
+
+      <hr className="my-1.5 border-[#F2F3F5]" />
+      <div className="px-3.5 py-1 text-[10px] font-bold uppercase tracking-wider text-[#6B7280]">
+        Containers &amp; Organizers
+      </div>
+      {containerItems.map((item) => (
+        <button
+          key={`${item.kind}-${item.label}`}
+          onClick={() => {
+            onArmContainer(item);
+            onClose();
+          }}
+          className="w-full px-3.5 py-1.5 hover:bg-[#FAFBFC] flex items-center justify-between gap-2 text-left"
+        >
+          <span className="flex items-center gap-2.5 text-[#374151] min-w-0">
+            {item.icon}
+            <span className="truncate">{item.label}</span>
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+};
 
 /* ---------- 6. Image Tools Side Panel (image1.png) ---------- */
 const BUILTIN_STOCK_ASSETS: Array<{
