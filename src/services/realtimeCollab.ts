@@ -5,7 +5,6 @@ import {
   CanvasComment,
   CanvasNode,
   CollabTimerState,
-  EmojiReactionEvent,
   FreehandStroke,
   RemoteCursor,
 } from '../types';
@@ -114,7 +113,6 @@ export async function fetchSharedBoardFromCloud(idOrJoinCode: string): Promise<C
 
 export interface CollabCallbacks {
   onCursorsChange: (cursors: RemoteCursor[]) => void;
-  onReaction: (reaction: EmojiReactionEvent) => void;
   onTimerSync: (timer: CollabTimerState) => void;
   onBoardPatch: (snapshot: CloudBoardSnapshot, senderId: string) => void;
   onCommentAdded: (comment: CanvasComment, senderId: string) => void;
@@ -174,11 +172,6 @@ export class CollabRoomSession {
           this.remoteCursors.set(msg.clientId, { ...msg, updatedAt: Date.now() });
           this.emitCursors();
         })
-        .on('broadcast', { event: 'reaction' }, ({ payload }) => {
-          const ev = payload as (EmojiReactionEvent & { senderId?: string }) | null | undefined;
-          if (!ev || ev.senderId === this.clientId) return;
-          this.callbacks.onReaction(ev);
-        })
         .on('broadcast', { event: 'timer' }, ({ payload }) => {
           const msg = payload as (CollabTimerState & { senderId?: string }) | null | undefined;
           if (!msg || msg.senderId === this.clientId) return;
@@ -213,8 +206,6 @@ export class CollabRoomSession {
         if (msg.type === 'cursor' && msg.payload) {
           this.remoteCursors.set(msg.payload.clientId, { ...msg.payload, updatedAt: Date.now() });
           this.emitCursors();
-        } else if (msg.type === 'reaction' && msg.payload) {
-          this.callbacks.onReaction(msg.payload);
         } else if (msg.type === 'timer' && msg.payload) {
           this.callbacks.onTimerSync(msg.payload);
         } else if (msg.type === 'board_patch' && msg.payload) {
@@ -274,12 +265,6 @@ export class CollabRoomSession {
     };
     this.channel?.send({ type: 'broadcast', event: 'cursor', payload });
     this.broadcastChannel?.postMessage({ type: 'cursor', senderId: this.clientId, payload });
-  }
-
-  sendReaction(reaction: EmojiReactionEvent): void {
-    const payload = { ...reaction, senderId: this.clientId };
-    this.channel?.send({ type: 'broadcast', event: 'reaction', payload });
-    this.broadcastChannel?.postMessage({ type: 'reaction', senderId: this.clientId, payload: reaction });
   }
 
   sendTimer(timer: CollabTimerState): void {

@@ -32,7 +32,6 @@ import {
   CanvasToolMode,
   ConnectorArrowEnd,
   ConnectorStyle,
-  EmojiReactionEvent,
   FreehandStroke,
   GridStyle,
   MIRO_STICKY_PALETTE,
@@ -141,7 +140,6 @@ interface InfiniteCanvasProps {
   comments?: CanvasComment[];
   remoteCursors?: RemoteCursor[];
   showRemoteCursors?: boolean;
-  reactions?: EmojiReactionEvent[];
   votingActive?: boolean;
   onVoteNode?: (id: string) => void;
   onAddCommentAt?: (worldPos: { x: number; y: number }, text: string) => void;
@@ -229,7 +227,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   comments = [],
   remoteCursors = [],
   showRemoteCursors = true,
-  reactions = [],
   votingActive = false,
   onVoteNode,
   onAddCommentAt,
@@ -2135,20 +2132,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             </div>
           );
         })}
-
-      {/* Floating Miro Emoji Reactions */}
-      {reactions.map((ev) => (
-        <div
-          key={ev.id}
-          style={{ left: `${ev.xPercent}%`, bottom: '84px' }}
-          className="absolute pointer-events-none z-50 flex flex-col items-center animate-bounce"
-        >
-          <span className="text-3xl drop-shadow-md">{ev.emoji}</span>
-          <span className="px-1.5 py-0.5 rounded-full bg-black/75 text-white text-[10px] font-semibold">
-            {ev.senderName}
-          </span>
-        </div>
-      ))}
 
       {/* Contextual Toolbar Directly BELOW ("down of") the Selected Element / Group */}
       {!presentationActive && !readOnly && selectedNodeIds.size > 0 && (() => {

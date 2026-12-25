@@ -8,7 +8,6 @@ import {
   Eraser,
   Eye,
   FileText,
-  Flame,
   FolderPlus,
   HelpCircle,
   Highlighter,
@@ -31,13 +30,11 @@ import {
   Search,
   Settings,
   Share2,
-  Smile,
   StickyNote,
   Timer,
   Type,
   Undo2,
   Users,
-  Vote,
   X,
 } from 'lucide-react';
 import {
@@ -50,11 +47,9 @@ import {
   CanvasToolMode,
   CollabTimerState,
   ConnectorStyle,
-  EmojiReactionEvent,
   Folder,
   FreehandStroke,
   GridStyle,
-  MIRO_REACTIONS,
   MIRO_STICKY_PALETTE,
   NodeLink,
   PendingPlacement,
@@ -257,7 +252,6 @@ export function App() {
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
   const [showRemoteCursors, setShowRemoteCursors] = useState(true);
   const [peerCount, setPeerCount] = useState(1);
-  const [reactions, setReactions] = useState<EmojiReactionEvent[]>([]);
   const [votingActive, setVotingActive] = useState(false);
   const [collabTimer, setCollabTimer] = useState<CollabTimerState>({
     running: false,
@@ -266,7 +260,6 @@ export function App() {
     updatedAt: Date.now(),
   });
   const [showStickyPopover, setShowStickyPopover] = useState(false);
-  const [showFacilitationPopover, setShowFacilitationPopover] = useState(false);
   const [showBurgerMenu, setShowBurgerMenu] = useState(false);
   const [showBoardNotes, setShowBoardNotes] = useState(false);
   const [boardNotesDraft, setBoardNotesDraft] = useState('');
@@ -305,7 +298,6 @@ export function App() {
     setShowMediaPopover(false);
     setShowPenPopover(false);
     setShowBurgerMenu(false);
-    setShowFacilitationPopover(false);
     setShowTabsOverflow(false);
   }, []);
 
@@ -752,12 +744,6 @@ export function App() {
       currentUser.avatarColor,
       {
         onCursorsChange: (list) => setRemoteCursors(list),
-        onReaction: (ev) => {
-          setReactions((prev) => [...prev.slice(-12), ev]);
-          window.setTimeout(() => {
-            setReactions((prev) => prev.filter((x) => x.id !== ev.id));
-          }, 2600);
-        },
         onTimerSync: (tm) => setCollabTimer(tm),
         onBoardPatch: (snap) => {
           tabCacheRef.current.set(activeBoardId, {
@@ -1849,7 +1835,6 @@ export function App() {
           showMediaPopover ||
           showPenPopover ||
           showBurgerMenu ||
-          showFacilitationPopover ||
           showTabsOverflow
         ) {
           closeAllToolPopovers();
@@ -2456,11 +2441,6 @@ export function App() {
         closeAllToolPopovers();
         setPendingPlacement(null);
         setToolMode((cur) => (cur === 'LASER' ? 'SELECT' : 'LASER'));
-      } else if (key === 'q') {
-        e.preventDefault();
-        const next = !showFacilitationPopover;
-        closeAllToolPopovers();
-        setShowFacilitationPopover(next);
       } else if (key === 'g') {
         e.preventDefault();
         const order: GridStyle[] = ['SQUARE', 'DOT', 'NONE'];
@@ -2557,7 +2537,6 @@ export function App() {
     showMediaPopover,
     showPenPopover,
     showBurgerMenu,
-    showFacilitationPopover,
     showTabsOverflow,
     toolMode,
     presentationActive,
@@ -3201,117 +3180,20 @@ export function App() {
               )}
             </div>
 
-            {/* Right Cluster: Miro Facilitation + Cursors + Avatar + Present + Share + Copy Link */}
+            {/* Right Cluster: Timer (when running) + Cursors + Avatar + Present + Share + Copy Link */}
             <div className="flex items-center gap-1.5 text-xs">
-              {/* Miro Facilitation & Reactions Bar */}
-              <div className="relative">
-                <ToolTooltip label="Reactions, Timer, Voting & Laser" shortcut="Q" position="bottom" disabled={showFacilitationPopover}>
-                  <button
-                    onClick={() => setShowFacilitationPopover((v) => !v)}
-                    className={`px-2.5 py-1.5 rounded-lg border flex items-center gap-1.5 font-medium transition-colors ${
-                      collabTimer.running || votingActive || toolMode === 'LASER'
-                        ? 'border-[#FA7811] bg-[#FFF7ED] text-[#AB4200]'
-                        : darkTheme
-                          ? 'border-[#3F424B] hover:bg-[#2B2D31]'
-                          : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
-                    }`}
-                  >
-                    <Smile className="w-4 h-4 text-[#FA7811]" />
-                    {collabTimer.running ? (
-                      <span className="font-mono font-bold text-[11px]">
-                        {Math.floor(collabTimer.remainingSec / 60)}:{String(collabTimer.remainingSec % 60).padStart(2, '0')}
-                      </span>
-                    ) : votingActive ? (
-                      <span className="text-[11px] font-bold">Voting ON</span>
-                    ) : (
-                      <span className="hidden xl:inline">React</span>
-                    )}
-                  </button>
-                </ToolTooltip>
-
-                {showFacilitationPopover && (
-                  <div
-                    onPointerDown={(e) => e.stopPropagation()}
-                    className="absolute right-0 mt-1.5 w-76 rounded-2xl border border-[#DFE3E8] bg-white text-[#282C33] shadow-2xl p-3.5 z-50 space-y-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold">Live Facilitation &amp; Reactions</span>
-                      <button onClick={() => setShowFacilitationPopover(false)}>
-                        <X className="w-3.5 h-3.5 text-[#6B7280]" />
-                      </button>
-                    </div>
-                    <div className="grid grid-cols-6 gap-1">
-                      {MIRO_REACTIONS.map((rx) => (
-                        <ToolTooltip key={rx.label} label={rx.label} position="top">
-                          <button
-                            onClick={() => {
-                              const ev: EmojiReactionEvent = {
-                                id: uid(),
-                                emoji: rx.emoji,
-                                label: rx.label,
-                                senderName: currentUser.name.split(' ')[0],
-                                xPercent: 25 + Math.random() * 50,
-                                createdAt: Date.now(),
-                              };
-                              setReactions((p) => [...p.slice(-12), ev]);
-                              window.setTimeout(() => {
-                                setReactions((p) => p.filter((x) => x.id !== ev.id));
-                              }, 2600);
-                              collabSessionRef.current?.sendReaction(ev);
-                            }}
-                            className="w-full py-1.5 rounded-lg hover:bg-[#FAFBFC] text-xl flex items-center justify-center border border-transparent hover:border-[#DFE3E8]"
-                          >
-                            {rx.emoji}
-                          </button>
-                        </ToolTooltip>
-                      ))}
-                    </div>
-                    <hr className="border-[#F2F3F5]" />
-                    <div className="grid grid-cols-2 gap-1.5 text-xs">
-                      <button
-                        onClick={() => {
-                          setToolMode(toolMode === 'LASER' ? 'SELECT' : 'LASER');
-                          setShowFacilitationPopover(false);
-                        }}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
-                          toolMode === 'LASER' ? 'bg-rose-50 border-rose-300 text-rose-600' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1"><Flame className="w-3.5 h-3.5 text-rose-500" /> Laser</span>
-                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">L</kbd>
-                      </button>
-                      <button
-                        onClick={() => setVotingActive((v) => !v)}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
-                          votingActive ? 'bg-[#FFF7ED] border-[#FA7811] text-[#AB4200]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1"><Vote className="w-3.5 h-3.5 text-[#FA7811]" /> {votingActive ? 'End Vote' : 'Voting'}</span>
-                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Shift+V</kbd>
-                      </button>
-                      <button
-                        onClick={handleToggleTimer}
-                        className={`px-2.5 py-2 rounded-lg border font-medium flex items-center justify-between gap-1 ${
-                          collabTimer.running ? 'bg-blue-50 border-[#2888FA] text-[#2888FA]' : 'border-[#DFE3E8] hover:bg-[#FAFBFC]'
-                        }`}
-                      >
-                        <span className="flex items-center gap-1"><Timer className="w-3.5 h-3.5 text-[#2888FA]" /> {collabTimer.running ? 'Pause' : '5m Timer'}</span>
-                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Alt+5</kbd>
-                      </button>
-                      <button
-                        onClick={() => {
-                          setShowBoardNotes((v) => !v);
-                          setShowFacilitationPopover(false);
-                        }}
-                        className="px-2.5 py-2 rounded-lg border border-[#DFE3E8] hover:bg-[#FAFBFC] font-medium flex items-center justify-between gap-1"
-                      >
-                        <span className="flex items-center gap-1"><FileText className="w-3.5 h-3.5 text-[#635DFF]" /> Notes</span>
-                        <kbd className="text-[9.5px] font-mono text-[#6B7280] bg-[#F2F3F5] px-1 rounded">Alt+W</kbd>
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </div>
+              {collabTimer.running && (
+                <button
+                  onClick={handleToggleTimer}
+                  className="px-2.5 py-1 rounded-lg border border-[#FA7811] bg-[#FFF7ED] text-[#AB4200] flex items-center gap-1.5 font-mono font-bold text-[11px]"
+                  title="Pause countdown timer (Alt+5)"
+                >
+                  <Timer className="w-3.5 h-3.5 text-[#FA7811]" />
+                  <span>
+                    {Math.floor(collabTimer.remainingSec / 60)}:{String(collabTimer.remainingSec % 60).padStart(2, '0')}
+                  </span>
+                </button>
+              )}
 
               {/* Active Peers & Cursor Toggle */}
               <ToolTooltip label="Toggle Collaborator Cursors" shortcut="Shift+U" position="bottom">
@@ -3895,7 +3777,6 @@ export function App() {
             comments={boardComments}
             remoteCursors={remoteCursors}
             showRemoteCursors={showRemoteCursors}
-            reactions={reactions}
             votingActive={votingActive}
             onCanvasInteract={closeAllToolPopovers}
             pendingPlacement={pendingPlacement}

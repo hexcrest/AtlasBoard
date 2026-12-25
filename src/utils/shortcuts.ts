@@ -86,7 +86,7 @@ export const SHORTCUT_GROUPS: ShortcutGroup[] = [
       { keys: 'Ctrl+S', label: 'Save to Drive / Local Snapshot' },
       { keys: 'Ctrl+,', label: 'Board Settings' },
       { keys: 'Alt+B / T / V / E', label: 'Backlinks / Templates / History / Export' },
-      { keys: 'Q / Shift+V / Alt+5', label: 'Reactions / Dot Voting / 5m Timer' },
+      { keys: 'Shift+V / Alt+5', label: 'Dot Voting / 5m Timer' },
       { keys: 'Alt+S / Ctrl+Shift+C', label: 'Share Modal / Copy Share Link' },
       { keys: 'Shift+U / Alt+L', label: 'Cursors / Draft-Live Toggle' },
       { keys: 'Alt+M / Alt+H', label: 'Board Menu / Documents Home' },

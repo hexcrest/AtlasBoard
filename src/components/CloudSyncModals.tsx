@@ -179,7 +179,7 @@ export const CloudSetupModal: React.FC<CloudSetupModalProps> = ({
             </span>
           </div>
           <p className="text-xs text-[#4B5563]">
-            Same-browser multi-tab collaboration works automatically. Add your free Supabase URL &amp; Anon Key (with <code className="font-mono">supabase_schema.sql</code>) to sync live cursors, reactions, and shared board links across devices.
+            Same-browser multi-tab collaboration works automatically. Add your free Supabase URL &amp; Anon Key (with <code className="font-mono">supabase_schema.sql</code>) to sync live cursors and shared board links across devices.
           </p>
           <div className="grid grid-cols-1 gap-2">
             <input
