@@ -2,6 +2,13 @@
   "name": "atlasboard",
   "version": "1.0.0",
   "private": true,
+  "description": "Online collaborative infinite-zoom whiteboard and diagramming workspace with Google Drive sync, Email/Google auth, and view/edit share links.",
+  "homepage": "https://atlasboard-black.vercel.app/#/landing",
+  "author": "Subrata Das <https://github.com/hexcrest>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/hexcrest/AtlasBoard.git"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",

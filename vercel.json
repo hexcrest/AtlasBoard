@@ -15,11 +15,23 @@
       "headers": [
         { "key": "Cache-Control", "value": "no-cache, no-store, must-revalidate" }
       ]
+    },
+    {
+      "source": "/robots.txt",
+      "headers": [
+        { "key": "Content-Type", "value": "text/plain; charset=utf-8" }
+      ]
+    },
+    {
+      "source": "/sitemap.xml",
+      "headers": [
+        { "key": "Content-Type", "value": "application/xml; charset=utf-8" }
+      ]
     }
   ],
   "rewrites": [
     {
-      "source": "/((?!privacy\\.html|terms\\.html|googlef09176216b7d6175\\.html).*)",
+      "source": "/((?!privacy\\.html|terms\\.html|robots\\.txt|sitemap\\.xml|manifest\\.webmanifest|atlasboard\\.png|favicon\\.ico|googlef09176216b7d6175\\.html).*)",
       "destination": "/index.html"
     }
   ]

@@ -16,7 +16,7 @@ create index if not exists idx_atlas_boards_join_code on public.atlas_boards (jo
 
 alter table public.atlas_boards enable row level security;
 
--- Public collaboration access for shared AtlasBoard documents (controlled via board ID / Join Code)
+-- Public collaboration access for shared AtlasBoard documents (controlled via board ID & share link permissions)
 create policy "atlas_boards_select" on public.atlas_boards
   for select using (true);
 

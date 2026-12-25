@@ -797,7 +797,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                                       }}
                                       className="w-full px-3 py-1.5 hover:bg-[#FAFBFC] text-left flex items-center gap-1.5"
                                     >
-                                      <Share2 className="w-3.5 h-3.5" /> Share / Join ID
+                                      <Share2 className="w-3.5 h-3.5" /> Share Link
                                     </button>
                                     <button
                                       onClick={() => {
@@ -866,7 +866,7 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                     <thead className="bg-[#FAFBFC] border-b border-[#DFE3E8] text-[#6B7280]">
                       <tr>
                         <th className="px-4 py-2.5 font-semibold">Name</th>
-                        <th className="px-4 py-2.5 font-semibold">Join ID</th>
+                        <th className="px-4 py-2.5 font-semibold">Sharing</th>
                         <th className="px-4 py-2.5 font-semibold">Last Modified</th>
                         <th className="px-4 py-2.5 font-semibold text-right">Actions</th>
                       </tr>
@@ -884,7 +884,9 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
                               <span className="truncate">{doc.title}</span>
                             </div>
                           </td>
-                          <td className="px-4 py-3 font-mono text-[#6B7280]">{doc.joinCode || '-'}</td>
+                          <td className="px-4 py-3 text-[#6B7280]">
+                            {doc.shared ? (doc.sharePermission === 'VIEW' ? 'View only link' : 'Shared link') : 'Private'}
+                          </td>
                           <td className="px-4 py-3 text-[#6B7280]">{new Date(doc.updatedAt).toLocaleString()}</td>
                           <td className="px-4 py-3 text-right" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center justify-end gap-1.5">
@@ -954,33 +956,48 @@ export const DocumentsHome: React.FC<DocumentsHomeProps> = ({
         </main>
       </div>
 
-      {/* Share / Join ID Modal */}
+      {/* Share Link Modal */}
       {shareModalBoard && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setShareModalBoard(null)}>
-          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-sm w-full p-6 shadow-2xl">
+          <div onClick={(e) => e.stopPropagation()} className="bg-white rounded-xl max-w-md w-full p-6 shadow-2xl space-y-3">
             <h3 className="font-bold text-base text-[#282C33]">Share &ldquo;{shareModalBoard.title}&rdquo;</h3>
-            <p className="text-xs text-[#4B5563] mt-1">
-              Anyone with this Join ID can open this diagram from the AtlasBoard login screen.
+            <p className="text-xs text-[#4B5563]">
+              Open this document to copy a full snapshot share link, or copy a direct link below:
             </p>
-            <div className="mt-4 p-3 rounded-lg bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
-              <span className="font-mono font-bold text-lg tracking-wider text-[#282C33]">
-                {shareModalBoard.joinCode || 'Pending'}
-              </span>
+            <div className="flex gap-2">
+              <input
+                readOnly
+                value={`${typeof window !== 'undefined' ? window.location.origin : 'https://atlasboard-black.vercel.app'}/#/document/${shareModalBoard.id}?share=1&perm=${
+                  shareModalBoard.sharePermission === 'VIEW' ? 'view' : 'edit'
+                }`}
+                onFocus={(e) => e.currentTarget.select()}
+                className="flex-1 min-w-0 rounded-lg border border-[#CED4DB] bg-[#FAFBFC] px-2.5 py-1.5 text-xs font-mono text-[#282C33]"
+              />
               <button
-                disabled={!shareModalBoard.joinCode}
                 onClick={() => {
-                  if (shareModalBoard.joinCode) {
-                    void navigator.clipboard?.writeText(shareModalBoard.joinCode);
-                    setCopiedShareId(true);
-                  }
+                  const link = `${typeof window !== 'undefined' ? window.location.origin : 'https://atlasboard-black.vercel.app'}/#/document/${shareModalBoard.id}?share=1&perm=${
+                    shareModalBoard.sharePermission === 'VIEW' ? 'view' : 'edit'
+                  }`;
+                  void navigator.clipboard?.writeText(link);
+                  setCopiedShareId(true);
                 }}
-                className="px-3 py-1 rounded bg-[#282C33] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-40"
+                className="px-3 py-1.5 rounded-lg bg-[#2888FA] hover:bg-[#1071E5] text-white text-xs font-semibold flex items-center gap-1 shrink-0"
               >
-                {copiedShareId ? <><Check className="w-3.5 h-3.5 text-emerald-400" /> Copied</> : 'Copy ID'}
+                {copiedShareId ? <><Check className="w-3.5 h-3.5" /> Copied</> : 'Copy Link'}
               </button>
             </div>
-            <div className="mt-4 flex justify-end">
-              <button onClick={() => setShareModalBoard(null)} className="px-4 py-1.5 rounded border border-[#CED4DB] text-xs font-semibold">
+            <div className="pt-1 flex justify-between items-center gap-2">
+              <button
+                onClick={() => {
+                  const id = shareModalBoard.id;
+                  setShareModalBoard(null);
+                  onOpenBoard(id);
+                }}
+                className="px-3.5 py-1.5 rounded-lg bg-[#282C33] text-white text-xs font-semibold"
+              >
+                Open Document
+              </button>
+              <button onClick={() => setShareModalBoard(null)} className="px-4 py-1.5 rounded-lg border border-[#CED4DB] text-xs font-semibold">
                 Done
               </button>
             </div>

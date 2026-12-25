@@ -4,16 +4,86 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#111318" />
-    <meta name="description" content="AtlasBoard — Real-time online whiteboard and diagramming workspace powered by Google Drive." />
+    <meta name="robots" content="index, follow" />
+    <meta name="author" content="Subrata Das" />
+    <title>AtlasBoard — Free Online Collaborative Whiteboard &amp; Diagramming App</title>
+    <meta
+      name="description"
+      content="AtlasBoard is a free online infinite-zoom whiteboard and visual diagramming studio by Subrata Das. Create flowcharts, mind maps, sticky notes, and share view-only or editable links with Google Drive sync."
+    />
+    <meta
+      name="keywords"
+      content="AtlasBoard, online whiteboard, collaborative diagramming, free flowchart maker, Lucidchart alternative, Miro alternative, infinite canvas, mind map, Google Drive whiteboard, Subrata Das"
+    />
+    <link rel="canonical" href="https://atlasboard-black.vercel.app/" />
+
+    <!-- Open Graph / Social Preview -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="AtlasBoard" />
+    <meta property="og:title" content="AtlasBoard — Free Online Collaborative Whiteboard &amp; Diagramming App" />
+    <meta
+      property="og:description"
+      content="Infinite-zoom online whiteboard &amp; diagramming workspace with flowcharts, connectors, sticky notes, Google Drive sync, email &amp; Google sign-in, and view-only share links."
+    />
+    <meta property="og:url" content="https://atlasboard-black.vercel.app/" />
+    <meta property="og:image" content="https://atlasboard-black.vercel.app/atlasboard.png" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="AtlasBoard — Free Online Collaborative Whiteboard &amp; Diagramming App" />
+    <meta
+      name="twitter:description"
+      content="Free online collaborative whiteboard and flowchart studio with Google Drive sync and instant view/edit share links."
+    />
+    <meta name="twitter:image" content="https://atlasboard-black.vercel.app/atlasboard.png" />
+
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" href="/atlasboard.png" />
     <link rel="apple-touch-icon" href="/atlasboard.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
+
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "AtlasBoard",
+        "url": "https://atlasboard-black.vercel.app/",
+        "applicationCategory": "DesignApplication",
+        "operatingSystem": "Web",
+        "description": "Free online collaborative infinite-zoom whiteboard and visual diagramming application with flowcharts, mind maps, connectors, Google Drive sync, and shareable view/edit links.",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Subrata Das",
+          "url": "https://github.com/hexcrest"
+        },
+        "codeRepository": "https://github.com/hexcrest/AtlasBoard"
+      }
+    </script>
+
     <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <title>AtlasBoard</title>
   </head>
   <body class="bg-[#FAFBFC] text-[#282C33]">
     <div id="root"></div>
+    <noscript>
+      <main style="max-width:760px;margin:40px auto;padding:24px;font-family:system-ui,sans-serif">
+        <h1>AtlasBoard — Online Collaborative Whiteboard &amp; Diagramming Studio</h1>
+        <p>
+          Create flowcharts, system architectures, sticky-note boards, and presentations online for free.
+          Supports Google Sign-In, Email &amp; Password accounts, Google Drive sync, and view-only share links.
+        </p>
+        <p>
+          Created by <a href="https://github.com/hexcrest">Subrata Das</a> &bull;
+          <a href="/#/landing">Landing Page</a> &bull;
+          <a href="/privacy.html">Privacy Policy</a> &bull;
+          <a href="/terms.html">Terms</a>
+        </p>
+      </main>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
