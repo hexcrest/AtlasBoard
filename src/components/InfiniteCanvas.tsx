@@ -2923,30 +2923,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* FRAME SETTINGS */}
-                {singleSelected.type === 'FRAME' && (
-                  <>
-                    <ToolTooltip label="Open Sub-Board" shortcut="Enter">
-                      <button
-                        onClick={() => onOpenSubBoard(singleSelected)}
-                        className="px-2 py-1 rounded-lg bg-[#2888FA]/15 text-[#1071E5] hover:bg-[#2888FA]/25 font-semibold flex items-center gap-1"
-                      >
-                        <FolderOpen className="w-3.5 h-3.5" /> Open
-                      </button>
-                    </ToolTooltip>
-                    <ToolTooltip label="Rename Frame" shortcut="F2">
-                      <button
-                        onClick={() => onOpenEditor(singleSelected.id)}
-                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
-                      >
-                        <Edit3 className="w-3.5 h-3.5" /> Rename
-                      </button>
-                    </ToolTooltip>
-                  </>
-                )}
-
-                {/* COLOR PICKER FOR NON-SHAPE COLORABLE NODES (Text Color, Sticky, Note Header, Frame, Divider) */}
-                {singleSelected.type !== 'PDF' && singleSelected.type !== 'SHAPE' && onChangeSelectedColor && (
+                {/* COLOR PICKER FOR NON-SHAPE/FRAME COLORABLE NODES (Text Color, Sticky, Note Header, Divider) */}
+                {singleSelected.type !== 'PDF' && singleSelected.type !== 'SHAPE' && singleSelected.type !== 'FRAME' && onChangeSelectedColor && (
                   <div className="relative">
                     <ToolTooltip label="Color" shortcut="Alt+K" disabled={showSelectionColors}>
                       <button
