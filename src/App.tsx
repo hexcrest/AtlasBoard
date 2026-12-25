@@ -61,6 +61,7 @@ import {
   PortSide,
   RemoteCursor,
   ShapeKind,
+  SharePermission,
   SnapshotPayload,
   StrokePoint,
   TransformKind,
@@ -68,6 +69,12 @@ import {
   generateJoinCode,
   uid,
 } from './types';
+import {
+  buildBoardShareUrl,
+  copyTextReliable,
+  decodeSharePayload,
+  encodeSharePayload,
+} from './utils/shareLink';
 import {
   getValidDriveAccessToken,
   hasGoogleClientId,
@@ -134,13 +141,26 @@ type AppRoute =
   | { view: 'landing' }
   | { view: 'login' }
   | { view: 'home'; folderId: HomeFolderView }
-  | { view: 'document'; documentId: string };
+  | { view: 'document'; documentId: string; isShare?: boolean; sharePerm?: SharePermission; shareData?: string };
 
 function parseHashRoute(isLoggedIn: boolean): AppRoute {
   const hash = window.location.hash || '';
   if (hash.startsWith('#/document/')) {
-    const id = hash.slice('#/document/'.length).split('?')[0];
-    if (id) return isLoggedIn ? { view: 'document', documentId: id } : { view: 'login' };
+    const afterPrefix = hash.slice('#/document/'.length);
+    const qIdx = afterPrefix.indexOf('?');
+    const id = (qIdx >= 0 ? afterPrefix.slice(0, qIdx) : afterPrefix).trim();
+    const queryStr = qIdx >= 0 ? afterPrefix.slice(qIdx + 1) : '';
+    const params = new URLSearchParams(queryStr);
+    const isShare = params.get('share') === '1';
+    const rawPerm = params.get('perm');
+    const sharePerm: SharePermission | undefined =
+      rawPerm === 'view' ? 'VIEW' : rawPerm === 'edit' ? 'EDIT' : undefined;
+    const shareData = params.get('d') || undefined;
+    if (id) {
+      return isLoggedIn || isShare
+        ? { view: 'document', documentId: id, isShare, sharePerm, shareData }
+        : { view: 'login' };
+    }
   }
   if (hash.startsWith('#/home') || hash.startsWith('#/documents') || window.location.pathname === '/documents') {
     const qIdx = hash.indexOf('folder_id=');
@@ -264,6 +284,8 @@ export function App() {
   const [showBacklinks, setShowBacklinks] = useState(false);
   const [linkPickerNodeId, setLinkPickerNodeId] = useState<string | null>(null);
   const [showShareDialog, setShowShareDialog] = useState(false);
+  const [activeSharePerm, setActiveSharePerm] = useState<SharePermission | null>(null);
+  const [autoEditNodeId, setAutoEditNodeId] = useState<string | null>(null);
   const [editingDocTitle, setEditingDocTitle] = useState(false);
   const [docTitleDraft, setDocTitleDraft] = useState('');
   const [showConnectorPopover, setShowConnectorPopover] = useState(false);
@@ -317,6 +339,11 @@ export function App() {
 
   const navigate = useCallback((next: AppRoute) => {
     setRoute(next);
+    if (next.view !== 'document' || !next.sharePerm) {
+      setActiveSharePerm(null);
+    } else {
+      setActiveSharePerm(next.sharePerm);
+    }
     if (next.view === 'landing') window.location.hash = '#/landing';
     else if (next.view === 'login') window.location.hash = '#/login';
     else if (next.view === 'home') window.location.hash = `#/home?folder_id=${next.folderId}`;
@@ -366,24 +393,35 @@ export function App() {
       }
 
       const { bList } = await reloadWorkspaceData();
-      setCurrentUser(user);
+      let resolvedUser = user;
       const rawDocMatch = window.location.hash.startsWith('#/document/')
         ? window.location.hash.slice('#/document/'.length).split('?')[0]
         : '';
       const initialRoute = parseHashRoute(Boolean(user));
-      if (!user && rawDocMatch) {
+      if (!user && rawDocMatch && initialRoute.view === 'login') {
         pendingPostLoginRouteRef.current = { view: 'document', documentId: rawDocMatch };
       }
-      setRoute(initialRoute);
       if (initialRoute.view === 'document') {
+        setActiveSharePerm(initialRoute.sharePerm ?? null);
+        if (!resolvedUser && initialRoute.isShare) {
+          resolvedUser = await loginOrRegisterWithProvider({
+            provider: 'google',
+            email: initialRoute.sharePerm === 'VIEW' ? 'viewer@atlasboard.local' : 'editor@atlasboard.local',
+            name: initialRoute.sharePerm === 'VIEW' ? 'Guest Viewer' : 'Guest Editor',
+            rememberMe: false,
+          });
+        }
         let doc = bList.find((b) => b.id === initialRoute.documentId);
         if (!doc) {
-          const remote = await fetchSharedBoardFromCloud(initialRoute.documentId);
+          const remote =
+            (await fetchSharedBoardFromCloud(initialRoute.documentId)) ||
+            (initialRoute.shareData ? await decodeSharePayload(initialRoute.shareData) : null);
           if (remote) {
             doc = {
               ...remote.board,
-              ownerId: user?.id ?? remote.board.ownerId,
+              ownerId: resolvedUser?.id ?? remote.board.ownerId,
               shared: true,
+              sharePermission: initialRoute.sharePerm ?? remote.board.sharePermission ?? 'EDIT',
             };
             await dbStore.saveBoard(doc);
             await dbStore.replaceBoardContent(doc.id, remote.nodes, remote.connectors, remote.strokes);
@@ -392,14 +430,21 @@ export function App() {
             }
             await reloadWorkspaceData();
           }
+        } else if (initialRoute.sharePerm) {
+          setActiveSharePerm(initialRoute.sharePerm);
         }
+        setCurrentUser(resolvedUser);
+        setRoute(initialRoute);
         if (doc) {
           setActiveBoardId(doc.id);
           setPan({ x: doc.viewportX, y: doc.viewportY });
           setZoom(doc.viewportZoom || 1);
-        } else if (user) {
+        } else if (resolvedUser) {
           navigate({ view: 'home', folderId: 'recent' });
         }
+      } else {
+        setCurrentUser(resolvedUser);
+        setRoute(initialRoute);
       }
       setReady(true);
     })();
@@ -416,25 +461,59 @@ export function App() {
 
   // Listen to browser hash back/forward
   useEffect(() => {
-    const onHash = () => {
+    const onHash = async () => {
       const next = parseHashRoute(Boolean(currentUser));
-      if (!currentUser && window.location.hash.startsWith('#/document/')) {
+      if (!currentUser && window.location.hash.startsWith('#/document/') && next.view === 'login') {
         const id = window.location.hash.slice('#/document/'.length).split('?')[0];
         if (id) pendingPostLoginRouteRef.current = { view: 'document', documentId: id };
       }
-      setRoute(next);
       if (next.view === 'document') {
-        const doc = allBoardsRef.current.find((b) => b.id === next.documentId);
+        setActiveSharePerm(next.sharePerm ?? null);
+        let activeUser = currentUser;
+        if (!activeUser && next.isShare) {
+          activeUser = await loginOrRegisterWithProvider({
+            provider: 'google',
+            email: next.sharePerm === 'VIEW' ? 'viewer@atlasboard.local' : 'editor@atlasboard.local',
+            name: next.sharePerm === 'VIEW' ? 'Guest Viewer' : 'Guest Editor',
+            rememberMe: false,
+          });
+          setCurrentUser(activeUser);
+        }
+        let doc = allBoardsRef.current.find((b) => b.id === next.documentId);
+        if (!doc) {
+          const remote =
+            (await fetchSharedBoardFromCloud(next.documentId)) ||
+            (next.shareData ? await decodeSharePayload(next.shareData) : null);
+          if (remote) {
+            doc = {
+              ...remote.board,
+              ownerId: activeUser?.id ?? remote.board.ownerId,
+              shared: true,
+              sharePermission: next.sharePerm ?? remote.board.sharePermission ?? 'EDIT',
+            };
+            await dbStore.saveBoard(doc);
+            await dbStore.replaceBoardContent(doc.id, remote.nodes, remote.connectors, remote.strokes);
+            if (remote.comments?.length) {
+              await dbStore.setPref(`comments_${doc.id}`, remote.comments);
+            }
+            await reloadWorkspaceData();
+          }
+        }
+        setRoute(next);
         if (doc) {
           setActiveBoardId(doc.id);
           setPan({ x: doc.viewportX, y: doc.viewportY });
           setZoom(doc.viewportZoom || 1);
         }
+      } else {
+        setActiveSharePerm(null);
+        setRoute(next);
       }
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
-  }, [currentUser]);
+    const handler = () => { void onHash(); };
+    window.addEventListener('hashchange', handler);
+    return () => window.removeEventListener('hashchange', handler);
+  }, [currentUser, reloadWorkspaceData]);
 
   // Keep URL hash aligned when an authenticated user opens #/login or #/signup
   useEffect(() => {
@@ -1644,12 +1723,44 @@ export function App() {
     }
   }, [activeBoard, boardNodes, boardConnectors, boardStrokes, boardComments, showToast]);
 
-  const handleCopyShareLink = useCallback(() => {
-    if (!activeBoard) return;
-    const shareUrl = `${window.location.origin}/#/document/${activeBoard.id}?share=1`;
-    void navigator.clipboard?.writeText(shareUrl);
-    showToast('Shareable board link copied');
-  }, [activeBoard, showToast]);
+  const isReadOnly = route.view === 'document' && activeSharePerm === 'VIEW';
+
+  const buildShareUrlForBoard = useCallback(
+    async (targetBoard: Board, perm: SharePermission): Promise<string> => {
+      const u: Board = { ...targetBoard, shared: true, sharePermission: perm, updatedAt: Date.now() };
+      if (!targetBoard.shared || targetBoard.sharePermission !== perm) {
+        await dbStore.saveBoard(u);
+        setAllBoards((prev) => prev.map((b) => (b.id === u.id ? u : b)));
+      }
+      const snapshot = {
+        board: u,
+        nodes: targetBoard.id === activeBoardId ? activeNodes : allNodes.filter((n) => n.boardId === targetBoard.id),
+        connectors: targetBoard.id === activeBoardId ? activeConnectors : allConnectors.filter((c) => c.boardId === targetBoard.id),
+        strokes: targetBoard.id === activeBoardId ? activeStrokes : allStrokes.filter((s) => s.boardId === targetBoard.id),
+        comments: targetBoard.id === activeBoardId ? boardComments : [],
+        updatedAt: Date.now(),
+      };
+      const cloudOk = await publishBoardToCloud(snapshot);
+      if (cloudOk) setCloudSynced(true);
+      const encoded = cloudOk ? undefined : await encodeSharePayload(snapshot);
+      return buildBoardShareUrl(u.id, perm, encoded);
+    },
+    [activeBoardId, activeNodes, activeConnectors, activeStrokes, allNodes, allConnectors, allStrokes, boardComments],
+  );
+
+  const handleCopyShareLink = useCallback(
+    async (permOverride?: SharePermission) => {
+      const target = rootDocument ?? activeBoard;
+      if (!target) return;
+      const perm = permOverride ?? target.sharePermission ?? 'EDIT';
+      const fallbackUrl = buildBoardShareUrl(target.id, perm);
+      void copyTextReliable(fallbackUrl);
+      const url = await buildShareUrlForBoard(target, perm);
+      await copyTextReliable(url);
+      showToast(`Link copied (${perm === 'VIEW' ? 'View only' : 'Can view & edit'})`);
+    },
+    [rootDocument, activeBoard, buildShareUrlForBoard, showToast],
+  );
 
   const handleToggleTimer = useCallback(() => {
     const next: CollabTimerState = collabTimer.running
@@ -1794,8 +1905,8 @@ export function App() {
         return;
       }
 
-      // Skip all other shortcuts when typing inside inputs/editors or when a modal is open
-      if (inInput || modalOpen) return;
+      // Skip all other shortcuts when typing inside inputs/editors, when a modal is open, or in View-Only mode
+      if (inInput || modalOpen || isReadOnly) return;
 
       // '?' opens Keyboard Shortcuts Reference
       if (e.key === '?') {
@@ -2453,6 +2564,7 @@ export function App() {
     pendingPlacement,
     presentationIndex,
     presentationSlideIds,
+    isReadOnly,
     boardNodes,
     boardConnectors,
     selectedNodeIds,
@@ -2835,17 +2947,19 @@ export function App() {
                 </button>
               </ToolTooltip>
 
-              <ToolTooltip label="Toggle Shapes Selector" shortcut="S" position="bottom" align="start">
-                <button
-                  onClick={() => setShowShapeDrawer((v) => !v)}
-                  className={`p-1.5 rounded-lg ${showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'}`}
-                  aria-label="Toggle Shapes & Media Panel"
-                >
-                  <PanelLeft className="w-4 h-4" />
-                </button>
-              </ToolTooltip>
+              {!isReadOnly && (
+                <ToolTooltip label="Toggle Shapes Selector" shortcut="S" position="bottom" align="start">
+                  <button
+                    onClick={() => setShowShapeDrawer((v) => !v)}
+                    className={`p-1.5 rounded-lg ${showShapeDrawer ? 'bg-[#FFF7ED] text-[#CC4E00]' : 'hover:bg-slate-500/15'}`}
+                    aria-label="Toggle Shapes & Media Panel"
+                  >
+                    <PanelLeft className="w-4 h-4" />
+                  </button>
+                </ToolTooltip>
+              )}
 
-              {editingDocTitle && activeBoard ? (
+              {editingDocTitle && activeBoard && !isReadOnly ? (
                 <input
                   autoFocus
                   value={docTitleDraft}
@@ -2874,37 +2988,44 @@ export function App() {
                   className="px-2 py-0.5 rounded border border-sky-400 bg-transparent text-sm font-bold outline-none"
                 />
               ) : (
-                <ToolTooltip label="Rename Document" shortcut="F2" position="bottom">
+                <ToolTooltip label={isReadOnly ? 'Shared Board (View Only)' : 'Rename Document'} shortcut={isReadOnly ? undefined : 'F2'} position="bottom">
                   <button
                     onClick={() => {
-                      if (!activeBoard) return;
+                      if (!activeBoard || isReadOnly) return;
                       cancelDocTitleRef.current = false;
                       setDocTitleDraft(activeBoard.title);
                       setEditingDocTitle(true);
                     }}
-                    className="font-bold text-sm truncate hover:underline max-w-[180px]"
+                    className={`font-bold text-sm truncate max-w-[180px] ${isReadOnly ? 'cursor-default' : 'hover:underline'}`}
                   >
                     {activeBoard?.title ?? 'Untitled'}
                   </button>
                 </ToolTooltip>
               )}
 
-              {/* Lucidchart Draft / Live Status Pill */}
-              <ToolTooltip label="Toggle Draft / Live Status" shortcut="Alt+L" position="bottom">
-                <button
-                  onClick={() => void handleToggleDraftLive()}
-                  className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
-                    activeBoard?.shared
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                      : darkTheme
-                        ? 'bg-[#2B2D31] border-[#3F424B] text-slate-300'
-                        : 'bg-[#F2F3F5] border-[#DFE3E8] text-[#4B5563]'
-                  }`}
-                >
-                  <span className={`w-2 h-2 rounded-full ${activeBoard?.shared ? 'bg-emerald-500' : 'bg-[#635DFF]'}`} />
-                  {activeBoard?.shared ? 'Live' : 'Draft'}
-                </button>
-              </ToolTooltip>
+              {/* View-Only or Draft/Live Status Pill */}
+              {isReadOnly ? (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border bg-amber-50 border-amber-200 text-amber-800">
+                  <Eye className="w-3 h-3" />
+                  View only
+                </span>
+              ) : (
+                <ToolTooltip label="Toggle Draft / Live Status" shortcut="Alt+L" position="bottom">
+                  <button
+                    onClick={() => void handleToggleDraftLive()}
+                    className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold border transition-colors ${
+                      activeBoard?.shared
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : darkTheme
+                          ? 'bg-[#2B2D31] border-[#3F424B] text-slate-300'
+                          : 'bg-[#F2F3F5] border-[#DFE3E8] text-[#4B5563]'
+                    }`}
+                  >
+                    <span className={`w-2 h-2 rounded-full ${activeBoard?.shared ? 'bg-emerald-500' : 'bg-[#635DFF]'}`} />
+                    {activeBoard?.shared ? 'Live' : 'Draft'}
+                  </button>
+                </ToolTooltip>
+              )}
 
               {/* Hamburger Menu */}
               <div className="relative">
@@ -3245,7 +3366,7 @@ export function App() {
 
               <ToolTooltip label="Copy Share Link" shortcut="Ctrl+Shift+C" position="bottom" align="end">
                 <button
-                  onClick={handleCopyShareLink}
+                  onClick={() => void handleCopyShareLink()}
                   className="p-1.5 rounded-lg border border-[#CED4DB] hover:bg-slate-500/15"
                   aria-label="Copy Share Link"
                 >
@@ -3291,8 +3412,8 @@ export function App() {
 
       {/* Main Editor Body */}
       <div className="flex-1 min-h-0 flex items-stretch relative">
-        {/* Left Vertical Tool Rail + Selector Popovers (Auto-Hide on Selection) */}
-        {!presentationActive && (
+        {/* Left Vertical Tool Rail + Selector Popovers (Auto-Hide on Selection or View Only) */}
+        {!presentationActive && !isReadOnly && (
           <div className="flex h-full shrink-0 z-50">
             <div className={`w-12 border-r py-2 flex flex-col items-center gap-1 relative ${darkTheme ? 'bg-[#18191D] border-[#3F424B]' : 'bg-white border-[#DFE3E8]'}`}>
               <ToolTooltip label="Search Board" shortcut="Ctrl+F /" position="right">
@@ -3813,6 +3934,8 @@ export function App() {
                   y: bounds.y,
                   width: bounds.width,
                   height: bounds.height,
+                }).then((created) => {
+                  if (created.type === 'TEXT') setAutoEditNodeId(created.id);
                 });
                 return;
               }
@@ -3822,6 +3945,8 @@ export function App() {
                 ...p.partial,
                 x: worldPos.x - w / 2,
                 y: worldPos.y - h / 2,
+              }).then((created) => {
+                if (created.type === 'TEXT') setAutoEditNodeId(created.id);
               });
             }}
             onVoteNode={async (id) => {
@@ -3898,6 +4023,10 @@ export function App() {
             selectedConnectorId={selectedConnectorId}
             spotlightNodeId={spotlightNodeId}
             isSpacePressed={isSpacePressed}
+            readOnly={isReadOnly}
+            autoEditNodeId={autoEditNodeId}
+            onAutoEditConsumed={() => setAutoEditNodeId(null)}
+            onStartInlineEdit={(id) => setAutoEditNodeId(id)}
             presentationActive={presentationActive}
             presentationIndex={presentationIndex}
             presentationTotal={presentationSlideIds.length}
@@ -3964,10 +4093,50 @@ export function App() {
                 style: defaultConnectorStyle,
                 colorHex: isColoredSticky ? from!.colorHex : '#334155',
                 hasArrowHead: true,
+                startArrow: 'NONE',
+                endArrow: 'ARROW',
+                strokeWidth: 2,
+                dashStyle: 'solid',
+                endpointScale: 1,
+                textPill: true,
               };
               const nextConns = [...boardConnectors, conn];
               setActiveConnectors(nextConns);
               setAllConnectors((prev) => [...prev, conn]);
+              setSelectedConnectorId(conn.id);
+              setSelectedNodeIds(new Set());
+              setDriveDirtyTick((t) => t + 1);
+              await dbStore.saveConnector(conn);
+              broadcastCurrentBoard(undefined, nextConns);
+            }}
+            onAddStandaloneConnector={async (fromPoint, toPoint, fromTarget, toTarget) => {
+              if (fromTarget && toTarget && fromTarget.id === toTarget.id) return;
+              pushUndo();
+              const conn: BoardConnector = {
+                id: uid(),
+                boardId: activeBoardId,
+                fromNodeId: fromTarget?.id ?? '',
+                toNodeId: toTarget?.id ?? '',
+                fromPoint: fromTarget ? undefined : fromPoint,
+                toPoint: toTarget ? undefined : toPoint,
+                fromPort: fromTarget?.port ?? 'RIGHT',
+                toPort: toTarget?.port ?? 'LEFT',
+                label: '',
+                style: defaultConnectorStyle,
+                colorHex: '#334155',
+                hasArrowHead: true,
+                startArrow: 'NONE',
+                endArrow: 'ARROW',
+                strokeWidth: 2,
+                dashStyle: 'solid',
+                endpointScale: 1,
+                textPill: true,
+              };
+              const nextConns = [...boardConnectors, conn];
+              setActiveConnectors(nextConns);
+              setAllConnectors((prev) => [...prev, conn]);
+              setSelectedConnectorId(conn.id);
+              setSelectedNodeIds(new Set());
               setDriveDirtyTick((t) => t + 1);
               await dbStore.saveConnector(conn);
               broadcastCurrentBoard(undefined, nextConns);
@@ -4085,6 +4254,38 @@ export function App() {
                   updatedAt: Date.now(),
                 };
               });
+              const changed = updated.filter((n) => targetIds.has(n.id));
+              const changedMap = new Map(changed.map((n) => [n.id, n]));
+              setActiveNodes(updated);
+              setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
+              setDriveDirtyTick((t) => t + 1);
+              await dbStore.saveNodesBatch(changed);
+              broadcastCurrentBoard(updated);
+            }}
+            onChangeSelectedFillColor={async (hex) => {
+              const targets = boardNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+              if (targets.length === 0) return;
+              pushUndo();
+              const targetIds = new Set(targets.map((n) => n.id));
+              const updated = boardNodes.map((n) =>
+                targetIds.has(n.id) ? { ...n, fillHex: hex, updatedAt: Date.now() } : n,
+              );
+              const changed = updated.filter((n) => targetIds.has(n.id));
+              const changedMap = new Map(changed.map((n) => [n.id, n]));
+              setActiveNodes(updated);
+              setAllNodes((prev) => prev.map((n) => changedMap.get(n.id) ?? n));
+              setDriveDirtyTick((t) => t + 1);
+              await dbStore.saveNodesBatch(changed);
+              broadcastCurrentBoard(updated);
+            }}
+            onChangeSelectedBorderColor={async (hex) => {
+              const targets = boardNodes.filter((n) => selectedNodeIds.has(n.id) && !n.locked);
+              if (targets.length === 0) return;
+              pushUndo();
+              const targetIds = new Set(targets.map((n) => n.id));
+              const updated = boardNodes.map((n) =>
+                targetIds.has(n.id) ? { ...n, borderColorHex: hex, colorHex: hex, updatedAt: Date.now() } : n,
+              );
               const changed = updated.filter((n) => targetIds.has(n.id));
               const changedMap = new Map(changed.map((n) => [n.id, n]));
               setActiveNodes(updated);
@@ -4277,9 +4478,6 @@ export function App() {
             </ToolTooltip>
 
             <div className="w-px h-4 bg-slate-400/30 mx-0.5 hidden sm:block" />
-            <span className="opacity-65 hidden sm:inline">
-              Join ID: <code className="font-mono font-bold">{rootDocument?.joinCode ?? '-'}</code>
-            </span>
             <ToolTooltip label="Keyboard Shortcuts" shortcut="?" align="end">
               <button
                 onClick={() => setShowHelpModal(true)}
@@ -4317,19 +4515,12 @@ export function App() {
               showToast('Board Live sharing enabled');
             }
           }}
-          onCopyLink={() => {
-            const shareUrl = `${window.location.origin}/#/document/${rootDocument.id}?share=1`;
-            void navigator.clipboard?.writeText(shareUrl);
-            showToast('Shareable link copied');
+          onChangePermission={async (permission) => {
+            const u = { ...rootDocument, shared: true, sharePermission: permission, updatedAt: Date.now() };
+            await dbStore.saveBoard(u);
+            setAllBoards((p) => p.map((b) => (b.id === u.id ? u : b)));
           }}
-          onCopyJoinCode={() => {
-            if (!rootDocument.joinCode) {
-              showToast('No Join ID generated yet');
-              return;
-            }
-            void navigator.clipboard?.writeText(rootDocument.joinCode);
-            showToast('Join ID copied');
-          }}
+          onGenerateShareUrl={(permission) => buildShareUrlForBoard(rootDocument, permission)}
           onSaveToDrive={async () => {
             await syncSingleBoardToDrive(rootDocument);
           }}

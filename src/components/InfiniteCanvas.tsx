@@ -5,8 +5,10 @@ import {
   AlignLeft,
   AlignRight,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   Check,
+  ChevronDown,
   Copy,
   Edit3,
   Focus,
@@ -17,7 +19,6 @@ import {
   Maximize2,
   MessageSquare,
   Send,
-  Sparkles,
   Trash2,
   Unlock,
   X,
@@ -29,6 +30,7 @@ import {
   CanvasComment,
   CanvasNode,
   CanvasToolMode,
+  ConnectorArrowEnd,
   ConnectorStyle,
   EmojiReactionEvent,
   FreehandStroke,
@@ -44,9 +46,55 @@ import {
 } from '../types';
 import { SUPPORTED_CODE_LANGUAGES } from '../utils/syntaxHighlight';
 import { computeConnectorPath, portWorldPosition } from '../utils/transformEngine';
-import { ConnectorLineShapeIcon } from './ConnectorLineShapeIcon';
+import {
+  CONNECTOR_ARROW_OPTIONS,
+  CONNECTOR_DASH_OPTIONS,
+  CONNECTOR_LINE_TYPE_OPTIONS,
+  ConnectorArrowEndIcon,
+  ConnectorLineShapeIcon,
+  ConnectorSvgDefs,
+  ENDPOINT_SCALES,
+  connectorDashArray,
+  connectorMarkerId,
+} from './ConnectorLineShapeIcon';
 import { NodeCard, ResizeCorner } from './NodeCard';
 import { ToolTooltip } from './ToolTooltip';
+
+const SWAP_SHAPES_16: Array<{ kind: ShapeKind; glyph: string; label: string }> = [
+  { kind: 'RECTANGLE', glyph: '▭', label: 'Rectangle' },
+  { kind: 'CIRCLE', glyph: '○', label: 'Circle' },
+  { kind: 'DIAMOND', glyph: '◇', label: 'Diamond' },
+  { kind: 'TRIANGLE', glyph: '△', label: 'Triangle' },
+  { kind: 'PILL', glyph: '⬭', label: 'Pill' },
+  { kind: 'CLOUD', glyph: '☁', label: 'Cloud' },
+  { kind: 'STAR', glyph: '☆', label: 'Star' },
+  { kind: 'RIGHT_ARROW', glyph: '⇨', label: 'Right Arrow' },
+  { kind: 'PARALLELOGRAM', glyph: '▱', label: 'Parallelogram' },
+  { kind: 'HEXAGON', glyph: '⬡', label: 'Hexagon' },
+  { kind: 'OCTAGON', glyph: '⯃', label: 'Octagon' },
+  { kind: 'DOUBLE_ARROW', glyph: '⇔', label: 'Double Arrow' },
+  { kind: 'CALLOUT', glyph: '💬', label: 'Callout' },
+  { kind: 'DATABASE', glyph: '⛁', label: 'Database' },
+  { kind: 'DOCUMENT', glyph: '▯', label: 'Subroutine' },
+  { kind: 'BRACE', glyph: '}', label: 'Brace' },
+];
+
+function resolveConnectorEndpoints(
+  c: BoardConnector,
+  nodesMap: Map<string, CanvasNode>,
+): { sW: { x: number; y: number }; eW: { x: number; y: number } } | null {
+  const fNode = c.fromNodeId ? nodesMap.get(c.fromNodeId) : undefined;
+  const tNode = c.toNodeId ? nodesMap.get(c.toNodeId) : undefined;
+  const sW = fNode ? portWorldPosition(fNode, c.fromPort) : c.fromPoint;
+  const eW = tNode ? portWorldPosition(tNode, c.toPort) : c.toPoint;
+  if (!sW || !eW) return null;
+  return { sW, eW };
+}
+
+function getEffectiveEndArrow(c: BoardConnector): ConnectorArrowEnd {
+  if (c.endArrow !== undefined) return c.endArrow;
+  return c.hasArrowHead ? 'ARROW' : 'NONE';
+}
 
 const pointInPolygon = (px: number, py: number, poly: StrokePoint[]): boolean => {
   let inside = false;
@@ -106,6 +154,10 @@ interface InfiniteCanvasProps {
   selectedConnectorId: string | null;
   spotlightNodeId: string | null;
   isSpacePressed: boolean;
+  readOnly?: boolean;
+  autoEditNodeId?: string | null;
+  onAutoEditConsumed?: () => void;
+  onStartInlineEdit?: (nodeId: string) => void;
   presentationActive: boolean;
   presentationIndex: number;
   presentationTotal: number;
@@ -120,6 +172,12 @@ interface InfiniteCanvasProps {
   onCommitNodes: (nodes: CanvasNode[]) => void;
   onUpdateSingleNode?: (updated: CanvasNode, recordUndo?: boolean) => void;
   onAddConnector: (fromId: string, fromPort: PortSide, toId: string, toPort: PortSide) => void;
+  onAddStandaloneConnector?: (
+    fromPoint: { x: number; y: number },
+    toPoint: { x: number; y: number },
+    fromTarget?: { id: string; port: PortSide } | null,
+    toTarget?: { id: string; port: PortSide } | null,
+  ) => void;
   onAddStroke: (points: StrokePoint[], isHighlighter: boolean) => void;
   onOpenEditor: (id: string) => void;
   onOpenSubBoard: (node: CanvasNode) => void;
@@ -148,6 +206,8 @@ interface InfiniteCanvasProps {
   onCancelCommentMode?: () => void;
   onCancelConnectMode?: () => void;
   onChangeSelectedColor?: (hex: string) => void;
+  onChangeSelectedFillColor?: (hex: string) => void;
+  onChangeSelectedBorderColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
 }
@@ -182,6 +242,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   selectedConnectorId,
   spotlightNodeId,
   isSpacePressed,
+  readOnly = false,
+  autoEditNodeId = null,
+  onAutoEditConsumed,
+  onStartInlineEdit,
   presentationActive,
   presentationIndex,
   presentationTotal,
@@ -196,6 +260,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onCommitNodes,
   onUpdateSingleNode,
   onAddConnector,
+  onAddStandaloneConnector,
   onAddStroke,
   onOpenEditor,
   onOpenSubBoard,
@@ -221,14 +286,21 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onCancelCommentMode,
   onCancelConnectMode,
   onChangeSelectedColor,
+  onChangeSelectedFillColor,
+  onChangeSelectedBorderColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 1400, h: 900 });
   const [showSelectionColors, setShowSelectionColors] = useState(false);
+  const [showFillColorMenu, setShowFillColorMenu] = useState(false);
+  const [showBorderColorMenu, setShowBorderColorMenu] = useState(false);
   const [showShapePicker, setShowShapePicker] = useState(false);
   const [showBorderMenu, setShowBorderMenu] = useState(false);
+  const [connToolbarMenu, setConnToolbarMenu] = useState<
+    null | 'TYPE' | 'COLOR' | 'STYLE' | 'LEFT_ARROW' | 'RIGHT_ARROW'
+  >(null);
   const [hoverWorld, setHoverWorld] = useState<{ x: number; y: number } | null>(null);
   const [cursorChatText, setCursorChatText] = useState('');
   const [freehandLasso, setFreehandLasso] = useState<StrokePoint[]>([]);
@@ -326,6 +398,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   useEffect(() => {
     setEditingConnLabel(null);
     setConnLabelDraft('');
+    setConnToolbarMenu(null);
   }, [selectedConnectorId]);
 
   useEffect(() => {
@@ -360,12 +433,15 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       | 'DRAW_PLACEMENT'
       | 'STROKE'
       | 'CONNECT'
+      | 'DRAG_CONN_END'
       | null;
     startX: number;
     startY: number;
     startPan: { x: number; y: number };
     fromRightClick?: boolean;
     targetNodeId?: string;
+    targetConnId?: string;
+    connEndSide?: 'START' | 'END';
     resizeCorner?: ResizeCorner;
     rotateStartAngle?: number;
     rotateOrigDeg?: number;
@@ -430,13 +506,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       const cPad = Math.max(180, 120 / Math.max(0.15, zoom));
       return connectors.filter((c) => {
         if (selectedConnectorId === c.id) return true;
-        const f = nodesMap.get(c.fromNodeId);
-        const t = nodesMap.get(c.toNodeId);
-        if (!f || !t) return false;
-        const minX = Math.min(f.x, t.x) - cPad;
-        const maxX = Math.max(f.x + f.width, t.x + t.width) + cPad;
-        const minY = Math.min(f.y, t.y) - cPad;
-        const maxY = Math.max(f.y + f.height, t.y + t.height) + cPad;
+        const pts = resolveConnectorEndpoints(c, nodesMap);
+        if (!pts) return false;
+        const minX = Math.min(pts.sW.x, pts.eW.x) - cPad;
+        const maxX = Math.max(pts.sW.x, pts.eW.x) + cPad;
+        const minY = Math.min(pts.sW.y, pts.eW.y) - cPad;
+        const maxY = Math.max(pts.sW.y, pts.eW.y) + cPad;
         return maxX >= viewBounds.minX && minX <= viewBounds.maxX && maxY >= viewBounds.minY && minY <= viewBounds.maxY;
       });
     },
@@ -507,8 +582,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     onCanvasInteract?.();
     setShowSelectionColors(false);
+    setShowFillColorMenu(false);
+    setShowBorderColorMenu(false);
     setShowShapePicker(false);
     setShowBorderMenu(false);
+    setConnToolbarMenu(null);
     setActiveCommentId(null);
     onSelectConnector(null);
 
@@ -523,6 +601,24 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         startPan: pan,
         fromRightClick: true,
       };
+      return;
+    }
+
+    if (readOnly) {
+      if (isSpacePressed || e.button === 1 || toolMode === 'PAN') {
+        interactionRef.current = { type: 'PAN', startX: e.clientX, startY: e.clientY, startPan: pan };
+        return;
+      }
+      const rect0 = { x1: world.x, y1: world.y, x2: world.x, y2: world.y };
+      interactionRef.current = {
+        type: 'BOX_SELECT',
+        startX: world.x,
+        startY: world.y,
+        startPan: pan,
+        additiveSelect: false,
+      };
+      boxRectRef.current = rect0;
+      setBoxRect(rect0);
       return;
     }
 
@@ -619,19 +715,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
     if (toolMode === 'CONNECT' && e.button === 0) {
       const startTarget = findConnectTarget(world, '');
-      if (startTarget) {
-        const next = {
-          fromId: startTarget.node.id,
-          fromPort: startTarget.port,
-          startWorld: startTarget.portWorld,
-          curWorld: world,
-          snapNodeId: null,
-          snapPort: null,
-        };
-        interactionRef.current = { type: 'CONNECT', startX: e.clientX, startY: e.clientY, startPan: pan };
-        pendingConnRef.current = next;
-        setPendingConn(next);
-      }
+      const next = {
+        fromId: startTarget ? startTarget.node.id : '',
+        fromPort: (startTarget ? startTarget.port : 'RIGHT') as PortSide,
+        startWorld: startTarget ? startTarget.portWorld : { x: snapVal(world.x), y: snapVal(world.y) },
+        curWorld: world,
+        snapNodeId: null,
+        snapPort: null,
+      };
+      interactionRef.current = { type: 'CONNECT', startX: e.clientX, startY: e.clientY, startPan: pan };
+      pendingConnRef.current = next;
+      setPendingConn(next);
       return;
     }
 
@@ -773,6 +867,30 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           };
           pendingConnRef.current = next;
           setPendingConn(next);
+        }
+        return;
+      }
+
+      if (st.type === 'DRAG_CONN_END' && st.targetConnId && st.connEndSide) {
+        const conn = connectors.find((c) => c.id === st.targetConnId);
+        if (!conn || conn.locked) return;
+        const excludeId = st.connEndSide === 'START' ? conn.toNodeId : conn.fromNodeId;
+        const snap = findConnectTarget(world, excludeId);
+        const pt = snap ? snap.portWorld : { x: snapVal(world.x), y: snapVal(world.y) };
+        if (st.connEndSide === 'START') {
+          onUpdateConnector?.({
+            ...conn,
+            fromNodeId: snap ? snap.node.id : '',
+            fromPort: snap ? snap.port : conn.fromPort,
+            fromPoint: snap ? undefined : pt,
+          });
+        } else {
+          onUpdateConnector?.({
+            ...conn,
+            toNodeId: snap ? snap.node.id : '',
+            toPort: snap ? snap.port : conn.toPort,
+            toPoint: snap ? undefined : pt,
+          });
         }
         return;
       }
@@ -1069,18 +1187,26 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       const pc = pendingConnRef.current;
       const drop = worldForCursor;
       const target = findConnectTarget(drop, pc.fromId);
-      if (target) {
+      const distFromStart = Math.hypot(drop.x - pc.startWorld.x, drop.y - pc.startWorld.y);
+      if (pc.fromId && target) {
         onAddConnector(pc.fromId, pc.fromPort, target.node.id, target.port);
         if (toolMode === 'CONNECT') onCancelConnectMode?.();
-      } else {
-        const distFromStart = Math.hypot(drop.x - pc.startWorld.x, drop.y - pc.startWorld.y);
-        if (distFromStart > 45 && onQuickCreateConnected) {
-          onQuickCreateConnected(pc.fromId, pc.fromPort, drop);
-          if (toolMode === 'CONNECT') onCancelConnectMode?.();
-        }
+      } else if (toolMode === 'CONNECT' && (target || distFromStart > 14)) {
+        const endPt = target ? target.portWorld : { x: snapVal(drop.x), y: snapVal(drop.y) };
+        onAddStandaloneConnector?.(
+          pc.startWorld,
+          endPt,
+          pc.fromId ? { id: pc.fromId, port: pc.fromPort } : null,
+          target ? { id: target.node.id, port: target.port } : null,
+        );
+        onCancelConnectMode?.();
+      } else if (pc.fromId && distFromStart > 45 && onQuickCreateConnected) {
+        onQuickCreateConnected(pc.fromId, pc.fromPort, drop);
       }
       pendingConnRef.current = null;
       setPendingConn(null);
+    } else if (st.type === 'DRAG_CONN_END') {
+      // already committed live cleanly on last move
     }
 
     snappedAxisRef.current = { x: false, y: false };
@@ -1188,11 +1314,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     >
       {/* SVG Vector Overlay for Connectors, Strokes, Guides, Box-Select, Pending Wire */}
       <svg className="absolute inset-0 w-full h-full pointer-events-none">
-        <defs>
-          <marker id="arrow-head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-            <path d="M 0 1 L 10 5 L 0 9 z" fill="context-stroke" />
-          </marker>
-        </defs>
+        <ConnectorSvgDefs />
 
         {/* Alignment Guides */}
         {guides.map((g, i) =>
@@ -1223,25 +1345,31 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
         {/* Connectors (spatially culled for zero lag) */}
         {visibleConnectors.map((c) => {
-          const fromNode = nodesMap.get(c.fromNodeId);
-          const toNode = nodesMap.get(c.toNodeId);
-          if (!fromNode || !toNode) return null;
-          const sW = portWorldPosition(fromNode, c.fromPort);
-          const eW = portWorldPosition(toNode, c.toPort);
+          const pts = resolveConnectorEndpoints(c, nodesMap);
+          if (!pts) return null;
+          const { sW, eW } = pts;
           const sx = sW.x * zoom + pan.x;
           const sy = sW.y * zoom + pan.y;
           const ex = eW.x * zoom + pan.x;
           const ey = eW.y * zoom + pan.y;
 
-          const dimmed = spotlightSet && (!spotlightSet.has(c.fromNodeId) || !spotlightSet.has(c.toNodeId));
+          const dimmed =
+            spotlightSet &&
+            ((c.fromNodeId && !spotlightSet.has(c.fromNodeId)) ||
+              (c.toNodeId && !spotlightSet.has(c.toNodeId)));
           const isSel = selectedConnectorId === c.id;
           const strokeColor = isSel ? '#2888FA' : c.colorHex;
           const { d, mx, my } = computeConnectorPath(sx, sy, c.fromPort, ex, ey, c.toPort, c.style, zoom);
+          const basePx = (c.strokeWidth ?? 2) * Math.min(1.4, Math.max(0.6, zoom));
+          const dashArr = connectorDashArray(c.dashStyle, c.dashed);
+          const scale = c.endpointScale ?? 1;
+          const startMk = connectorMarkerId(c.startArrow, scale);
+          const endMk = connectorMarkerId(getEffectiveEndArrow(c), scale);
 
           return (
             <g
               key={c.id}
-              opacity={dimmed ? 0.18 : 0.92}
+              opacity={dimmed ? 0.18 : 0.95}
               className="pointer-events-auto cursor-pointer"
               onPointerDown={(e) => {
                 if (e.button === 2) return;
@@ -1250,6 +1378,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 onSelectConnector(c.id);
               }}
               onDoubleClick={(e) => {
+                if (readOnly || c.locked) return;
                 e.stopPropagation();
                 onSelectNodes(new Set());
                 onSelectConnector(c.id);
@@ -1257,15 +1386,93 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 setConnLabelDraft(c.label || '');
               }}
             >
-              <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
-              <path
-                d={d}
-                fill="none"
-                stroke={strokeColor}
-                strokeWidth={(isSel ? 3.5 : 2.2) * Math.min(1.4, Math.max(0.6, zoom))}
-                strokeLinecap="round"
-                markerEnd={c.hasArrowHead ? 'url(#arrow-head)' : undefined}
-              />
+              <path d={d} fill="none" stroke="transparent" strokeWidth={16} />
+              {c.doubleLine ? (
+                <>
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth={basePx * 2.5}
+                    strokeDasharray={dashArr}
+                    strokeLinecap="round"
+                    markerStart={startMk}
+                    markerEnd={endMk}
+                  />
+                  <path
+                    d={d}
+                    fill="none"
+                    stroke={darkTheme ? '#1E1F22' : '#FFFFFF'}
+                    strokeWidth={Math.max(1, basePx * 0.95)}
+                    strokeLinecap="round"
+                  />
+                </>
+              ) : (
+                <path
+                  d={d}
+                  fill="none"
+                  stroke={strokeColor}
+                  strokeWidth={isSel ? Math.max(2.6, basePx + 0.8) : basePx}
+                  strokeDasharray={dashArr}
+                  strokeLinecap="round"
+                  markerStart={startMk}
+                  markerEnd={endMk}
+                />
+              )}
+              {isSel && !readOnly && !c.locked && (
+                <>
+                  <rect
+                    x={sx - 5}
+                    y={sy - 5}
+                    width={10}
+                    height={10}
+                    rx={2}
+                    fill="#FFFFFF"
+                    stroke="#2888FA"
+                    strokeWidth={1.8}
+                    className="cursor-move"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      onPushUndo();
+                      interactionRef.current = {
+                        type: 'DRAG_CONN_END',
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startPan: pan,
+                        targetConnId: c.id,
+                        connEndSide: 'START',
+                        undoPushed: true,
+                      };
+                    }}
+                  />
+                  <rect
+                    x={ex - 5}
+                    y={ey - 5}
+                    width={10}
+                    height={10}
+                    rx={2}
+                    fill="#FFFFFF"
+                    stroke="#2888FA"
+                    strokeWidth={1.8}
+                    className="cursor-move"
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.stopPropagation();
+                      onPushUndo();
+                      interactionRef.current = {
+                        type: 'DRAG_CONN_END',
+                        startX: e.clientX,
+                        startY: e.clientY,
+                        startPan: pan,
+                        targetConnId: c.id,
+                        connEndSide: 'END',
+                        undoPushed: true,
+                      };
+                    }}
+                  />
+                </>
+              )}
               {c.label && zoom >= 0.4 && !dimmed && (
                 <g transform={`translate(${mx}, ${my})`}>
                   <rect
@@ -1273,9 +1480,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     y={-11}
                     width={c.label.length * 7.6 + 16}
                     height={22}
-                    rx={6}
+                    rx={c.textPill === false ? 2 : 999}
                     fill={darkTheme ? '#18191D' : '#FFFFFF'}
-                    stroke={strokeColor}
+                    stroke={c.textPill === false ? 'transparent' : strokeColor}
                     strokeWidth={1}
                   />
                   <text
@@ -1343,7 +1550,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 stroke="#2888FA"
                 strokeWidth={2.5}
                 strokeDasharray={pendingConn.snapNodeId ? undefined : '6 5'}
-                markerEnd="url(#arrow-head)"
+                markerEnd={connectorMarkerId('ARROW', 1)}
               />
               {pendingConn.snapNodeId && (
                 <circle cx={ex} cy={ey} r={7} fill="rgba(40,136,250,0.2)" stroke="#2888FA" strokeWidth={2} />
@@ -1383,6 +1590,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             backlinksCount={backlinksCount}
             presentationActive={presentationActive}
             votingActive={votingActive}
+            readOnly={readOnly}
+            autoEditNodeId={autoEditNodeId}
+            onAutoEditConsumed={onAutoEditConsumed}
             connectToolActive={toolMode === 'CONNECT' || Boolean(pendingConn)}
             snapPort={pendingConn?.snapNodeId === node.id ? pendingConn.snapPort : null}
             passThrough={
@@ -1941,7 +2151,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       ))}
 
       {/* Contextual Toolbar Directly BELOW ("down of") the Selected Element / Group */}
-      {!presentationActive && selectedNodeIds.size > 0 && (() => {
+      {!presentationActive && !readOnly && selectedNodeIds.size > 0 && (() => {
         const selectedArr = nodes.filter((n) => selectedNodeIds.has(n.id));
         if (selectedArr.length === 0) return null;
         const minX = Math.min(...selectedArr.map((n) => n.x));
@@ -2057,11 +2267,95 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* TEXT BOX SETTINGS (Lucidchart image10.png style) */}
+                {/* TEXT BOX SETTINGS (Lucidchart image10 + Shape Change 83f506d0) */}
                 {singleSelected.type === 'TEXT' && onAdjustSelectedFontSize && onToggleSelectedBold && (
                   <>
                     <GripVertical className="w-3.5 h-3.5 text-[#9CA3AF]" />
-                    <span className="px-1.5 py-0.5 font-bold border-b-2 border-[#282C33]">A</span>
+                    <div className="relative">
+                      <ToolTooltip label="Change Shape" disabled={showShapePicker}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowShapePicker((v) => !v);
+                            setShowSelectionColors(false);
+                            setShowFillColorMenu(false);
+                            setShowBorderColorMenu(false);
+                            setShowBorderMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium whitespace-nowrap disabled:opacity-40"
+                          aria-label="Change Shape"
+                        >
+                          Shape ⇄
+                        </button>
+                      </ToolTooltip>
+                      {showShapePicker && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-52 rounded-xl border shadow-2xl p-2 grid grid-cols-4 gap-1 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {SWAP_SHAPES_16.map((item) => (
+                            <button
+                              key={item.kind}
+                              onClick={() => {
+                                const cleanText = singleSelected.title === 'Type something' ? '' : singleSelected.title;
+                                onUpdateSingleNode?.(
+                                  {
+                                    ...singleSelected,
+                                    type: 'SHAPE',
+                                    shapeKind: item.kind,
+                                    title: cleanText,
+                                    fillHex: singleSelected.fillHex || '#FFFFFF',
+                                    borderColorHex: singleSelected.borderColorHex || '#334155',
+                                    height: Math.max(singleSelected.height, 76),
+                                    updatedAt: Date.now(),
+                                  },
+                                  true,
+                                );
+                                setShowShapePicker(false);
+                              }}
+                              aria-label={item.label}
+                              title={item.label}
+                              className={`py-1.5 rounded-lg text-base ${darkTheme ? 'hover:bg-slate-800' : 'hover:bg-[#FFF7ED]'}`}
+                            >
+                              {item.glyph}
+                            </button>
+                          ))}
+                          <button
+                            onClick={() => {
+                              const cleanText = singleSelected.title === 'Type something' ? '' : singleSelected.title;
+                              onUpdateSingleNode?.(
+                                {
+                                  ...singleSelected,
+                                  type: 'NOTE',
+                                  title: cleanText || 'Sticky Note',
+                                  content: cleanText || 'Double-click to edit sticky note',
+                                  stickyFillHex: '#FEF08A',
+                                  colorHex: '#FEF08A',
+                                  width: Math.max(singleSelected.width, 180),
+                                  height: Math.max(singleSelected.height, 180),
+                                  updatedAt: Date.now(),
+                                },
+                                true,
+                              );
+                              setShowShapePicker(false);
+                            }}
+                            aria-label="Convert to Sticky Note"
+                            title="Sticky Note"
+                            className="py-1.5 rounded-lg flex items-center justify-center hover:bg-[#FFF7ED]"
+                          >
+                            <span className="w-5 h-5 rounded-xs bg-[#FEF08A] border border-amber-400 shadow-xs inline-block" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <ToolTooltip label="Edit Text" shortcut="Double-click">
+                      <button
+                        onClick={() => onStartInlineEdit?.(singleSelected.id)}
+                        className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 font-medium"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" /> Edit
+                      </button>
+                    </ToolTooltip>
                     <ToolTooltip label="Font Family">
                       <select
                         value={singleSelected.fontFamily || 'Inter, sans-serif'}
@@ -2131,7 +2425,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* SHAPE SETTINGS (Lucidchart image9.png style) */}
+                {/* SHAPE SETTINGS (Lucidchart + Fill Color + Border Color) */}
                 {singleSelected.type === 'SHAPE' && (
                   <>
                     <div className="relative">
@@ -2141,6 +2435,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             if (singleSelected.locked) return;
                             setShowShapePicker((v) => !v);
                             setShowSelectionColors(false);
+                            setShowFillColorMenu(false);
+                            setShowBorderColorMenu(false);
                             setShowBorderMenu(false);
                           }}
                           disabled={singleSelected.locked}
@@ -2153,44 +2449,141 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-52 rounded-xl border shadow-2xl p-2 grid grid-cols-4 gap-1 ${
                           darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
                         }`}>
-                          {([
-                            ['RECTANGLE', '▭'],
-                            ['ROUNDED_RECT', '▢'],
-                            ['CIRCLE', '○'],
-                            ['DIAMOND', '◇'],
-                            ['TRIANGLE', '△'],
-                            ['PILL', '⬭'],
-                            ['CLOUD', '☁'],
-                            ['STAR', '☆'],
-                            ['RIGHT_ARROW', '⇨'],
-                            ['PARALLELOGRAM', '▱'],
-                            ['HEXAGON', '⬡'],
-                            ['DATABASE', '⛁'],
-                          ] as [ShapeKind, string][]).map(([sk, glyph]) => (
+                          {SWAP_SHAPES_16.map((item) => (
                             <button
-                              key={sk}
+                              key={item.kind}
                               onClick={() => {
-                                if (onUpdateSingleNode) {
-                                  onUpdateSingleNode({ ...singleSelected, shapeKind: sk, updatedAt: Date.now() }, true);
-                                }
+                                onUpdateSingleNode?.({ ...singleSelected, shapeKind: item.kind, updatedAt: Date.now() }, true);
                                 setShowShapePicker(false);
                               }}
-                              aria-label={sk.replace(/_/g, ' ')}
-                              title={sk.replace(/_/g, ' ')}
+                              aria-label={item.label}
+                              title={item.label}
                               className={`py-1.5 rounded-lg text-base ${
-                                singleSelected.shapeKind === sk
+                                singleSelected.shapeKind === item.kind
                                   ? 'bg-[#FFF7ED] text-[#AB4200]'
                                   : darkTheme
                                     ? 'hover:bg-slate-800'
                                     : 'hover:bg-[#FFF7ED]'
                               }`}
                             >
-                              {glyph}
+                              {item.glyph}
                             </button>
+                          ))}
+                          <button
+                            onClick={() => {
+                              onUpdateSingleNode?.(
+                                {
+                                  ...singleSelected,
+                                  type: 'NOTE',
+                                  title: singleSelected.title || 'Sticky Note',
+                                  content: singleSelected.title || 'Double-click to edit sticky note',
+                                  stickyFillHex: '#FEF08A',
+                                  colorHex: '#FEF08A',
+                                  updatedAt: Date.now(),
+                                },
+                                true,
+                              );
+                              setShowShapePicker(false);
+                            }}
+                            aria-label="Convert to Sticky Note"
+                            title="Sticky Note"
+                            className="py-1.5 rounded-lg flex items-center justify-center hover:bg-[#FFF7ED]"
+                          >
+                            <span className="w-5 h-5 rounded-xs bg-[#FEF08A] border border-amber-400 shadow-xs inline-block" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Fill Color */}
+                    <div className="relative">
+                      <ToolTooltip label="Fill Color" disabled={showFillColorMenu}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowFillColorMenu((v) => !v);
+                            setShowBorderColorMenu(false);
+                            setShowShapePicker(false);
+                            setShowBorderMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
+                          aria-label="Fill Color"
+                        >
+                          <span
+                            style={{ backgroundColor: singleSelected.fillHex || '#FFFFFF' }}
+                            className="w-3.5 h-3.5 rounded-full border border-slate-400 shadow-xs"
+                          />
+                          <span className="text-[11px] font-medium">Fill</span>
+                        </button>
+                      </ToolTooltip>
+                      {showFillColorMenu && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {['#FFFFFF', 'transparent', ...paletteColors.slice(0, 16)].map((hex) => (
+                            <button
+                              key={`fill-${hex}`}
+                              onClick={() => {
+                                if (onChangeSelectedFillColor) onChangeSelectedFillColor(hex);
+                                else onUpdateSingleNode?.({ ...singleSelected, fillHex: hex, updatedAt: Date.now() }, true);
+                                setShowFillColorMenu(false);
+                              }}
+                              style={hex === 'transparent' ? undefined : { backgroundColor: hex }}
+                              aria-label={`Fill Color ${hex}`}
+                              title={hex === 'transparent' ? 'Transparent' : hex}
+                              className={`w-6 h-6 rounded-md border border-black/20 hover:scale-110 transition-transform ${
+                                hex === 'transparent' ? 'bg-white relative overflow-hidden after:content-[""] after:absolute after:inset-0 after:border-b-2 after:border-rose-500 after:-rotate-45' : ''
+                              }`}
+                            />
                           ))}
                         </div>
                       )}
                     </div>
+
+                    {/* Border Color */}
+                    <div className="relative">
+                      <ToolTooltip label="Border Color" disabled={showBorderColorMenu}>
+                        <button
+                          onClick={() => {
+                            if (singleSelected.locked) return;
+                            setShowBorderColorMenu((v) => !v);
+                            setShowFillColorMenu(false);
+                            setShowShapePicker(false);
+                            setShowBorderMenu(false);
+                          }}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40"
+                          aria-label="Border Color"
+                        >
+                          <span
+                            style={{ borderColor: singleSelected.borderColorHex || '#334155' }}
+                            className="w-3.5 h-3.5 rounded-full border-[2.5px] bg-transparent"
+                          />
+                          <span className="text-[11px] font-medium">Border</span>
+                        </button>
+                      </ToolTooltip>
+                      {showBorderColorMenu && (
+                        <div className={`absolute ${dropdownVerticalClass} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${
+                          darkTheme ? 'bg-[#18191D] text-slate-100 border-[#3F424B]' : 'bg-white text-[#282C33] border-[#DFE3E8]'
+                        }`}>
+                          {['#334155', '#0F172A', ...paletteColors.slice(0, 16)].map((hex) => (
+                            <button
+                              key={`border-${hex}`}
+                              onClick={() => {
+                                if (onChangeSelectedBorderColor) onChangeSelectedBorderColor(hex);
+                                else onUpdateSingleNode?.({ ...singleSelected, borderColorHex: hex, colorHex: hex, updatedAt: Date.now() }, true);
+                                setShowBorderColorMenu(false);
+                              }}
+                              style={{ backgroundColor: hex }}
+                              aria-label={`Border Color ${hex}`}
+                              className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     <div className="relative">
                       <ToolTooltip label="Border Line Style" disabled={showBorderMenu}>
                         <button
@@ -2198,6 +2591,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                             if (singleSelected.locked) return;
                             setShowBorderMenu((v) => !v);
                             setShowShapePicker(false);
+                            setShowFillColorMenu(false);
+                            setShowBorderColorMenu(false);
                             setShowSelectionColors(false);
                           }}
                           disabled={singleSelected.locked}
@@ -2351,8 +2746,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* COLOR PICKER FOR ALL COLORABLE NODES */}
-                {singleSelected.type !== 'PDF' && onChangeSelectedColor && (
+                {/* COLOR PICKER FOR NON-SHAPE COLORABLE NODES (Text Color, Sticky, Note Header, Frame, Divider) */}
+                {singleSelected.type !== 'PDF' && singleSelected.type !== 'SHAPE' && onChangeSelectedColor && (
                   <div className="relative">
                     <ToolTooltip label="Color" shortcut="Alt+K" disabled={showSelectionColors}>
                       <button
@@ -2429,50 +2824,323 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         );
       })()}
 
-      {/* Inline Contextual Toolbar BELOW Selected Connector (SVG Shapes Instead of Names) */}
-      {!presentationActive && selectedConnectorId && (() => {
+      {/* Full Lucidchart Line Contextual Toolbar BELOW Selected Line (Screenshots 3-6) */}
+      {!presentationActive && !readOnly && selectedConnectorId && (() => {
         const conn = connectors.find((c) => c.id === selectedConnectorId);
         if (!conn) return null;
-        const fNode = nodesMap.get(conn.fromNodeId);
-        const tNode = nodesMap.get(conn.toNodeId);
-        if (!fNode || !tNode) return null;
-        const sW = portWorldPosition(fNode, conn.fromPort);
-        const eW = portWorldPosition(tNode, conn.toPort);
+        const pts = resolveConnectorEndpoints(conn, nodesMap);
+        if (!pts) return null;
+        const { sW, eW } = pts;
         const mx = ((sW.x + eW.x) / 2) * zoom + pan.x;
-        const my = ((sW.y + eW.y) / 2) * zoom + pan.y + 18;
+        const my = ((sW.y + eW.y) / 2) * zoom + pan.y + 22;
         const cw = containerRef.current?.clientWidth ?? 1200;
         const ch = containerRef.current?.clientHeight ?? 720;
+        const barTop = Math.max(12, Math.min(ch - 56, my));
+        const openUp = barTop > ch - 260;
+        const vMenu = openUp ? 'bottom-9' : 'top-9';
+        const curEndArrow = getEffectiveEndArrow(conn);
+        const curStartArrow: ConnectorArrowEnd = conn.startArrow ?? 'NONE';
+        const curWidth = conn.strokeWidth ?? 2;
+        const curDash = conn.dashStyle || (conn.dashed ? 'dashed' : 'solid');
+        const curScale = conn.endpointScale ?? 1;
+        const cardCls = darkTheme
+          ? 'border-[#3F424B] bg-[#18191D] text-slate-100'
+          : 'border-[#DFE3E8] bg-white text-[#282C33]';
 
         return (
           <div
             onPointerDown={(e) => e.stopPropagation()}
             style={{
-              left: Math.max(220, Math.min(cw - 220, mx)),
-              top: Math.max(12, Math.min(ch - 56, my)),
+              left: Math.max(255, Math.min(cw - 255, mx)),
+              top: barTop,
               transform: 'translateX(-50%)',
             }}
-            className={`absolute z-40 rounded-xl border px-2 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-1 text-xs max-w-[92vw] ${
-              darkTheme ? 'border-[#3F424B] bg-[#18191D] text-slate-100' : 'border-[#DFE3E8] bg-white text-[#282C33]'
-            }`}
+            className={`absolute z-40 rounded-xl border px-2 py-1 shadow-2xl flex flex-wrap items-center justify-center gap-1 text-xs max-w-[94vw] ${cardCls}`}
           >
-            {(['STRAIGHT', 'ORTHOGONAL', 'BEZIER', 'CYCLICAL', 'SKETCH'] as ConnectorStyle[]).map((st) => (
-              <ToolTooltip key={st} label="Line Shape" shortcut="A">
+            <GripVertical className="w-3.5 h-3.5 text-[#9CA3AF]" />
+
+            {/* 1. Line Type Dropdown (Straight, Elbow, Bendy, Cyclical) */}
+            <div className="relative">
+              <ToolTooltip label="Line Type" shortcut="A" disabled={connToolbarMenu === 'TYPE'}>
                 <button
-                  onClick={() => onUpdateConnector?.({ ...conn, style: st })}
-                  className={`p-1 rounded-lg ${
-                    conn.style === st
-                      ? 'bg-[#FFF7ED] text-[#AB4200]'
-                      : darkTheme
-                        ? 'hover:bg-slate-800 text-slate-200'
-                        : 'hover:bg-[#F2F3F5] text-[#282C33]'
-                  }`}
-                  aria-label="Change Line Shape"
+                  disabled={conn.locked}
+                  onClick={() => setConnToolbarMenu((m) => (m === 'TYPE' ? null : 'TYPE'))}
+                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-0.5 disabled:opacity-40"
+                  aria-label="Line Type"
                 >
-                  <ConnectorLineShapeIcon style={st} className="w-7 h-4" />
+                  <ConnectorLineShapeIcon style={conn.style} className="w-6 h-4" />
+                  <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
               </ToolTooltip>
-            ))}
+              {connToolbarMenu === 'TYPE' && (
+                <div className={`absolute ${vMenu} left-0 z-50 w-36 rounded-xl border shadow-2xl py-1 ${cardCls}`}>
+                  {CONNECTOR_LINE_TYPE_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.style}
+                      onClick={() => {
+                        onUpdateConnector?.({ ...conn, style: opt.style });
+                        setConnToolbarMenu(null);
+                      }}
+                      className={`w-full px-3 py-1.5 flex items-center gap-2 text-left text-xs ${
+                        conn.style === opt.style
+                          ? 'font-bold bg-slate-500/15 border-l-2 border-[#282C33]'
+                          : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      <ConnectorLineShapeIcon style={opt.style} className="w-6 h-3.5 shrink-0" />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 2. Line Color Swatch */}
+            <div className="relative">
+              <ToolTooltip label="Line Color" disabled={connToolbarMenu === 'COLOR'}>
+                <button
+                  disabled={conn.locked}
+                  onClick={() => setConnToolbarMenu((m) => (m === 'COLOR' ? null : 'COLOR'))}
+                  className="p-1.5 rounded-lg hover:bg-slate-500/15 flex items-center disabled:opacity-40"
+                  aria-label="Line Color"
+                >
+                  <span style={{ backgroundColor: conn.colorHex }} className="w-4 h-4 rounded-full border border-black/20" />
+                </button>
+              </ToolTooltip>
+              {connToolbarMenu === 'COLOR' && (
+                <div className={`absolute ${vMenu} left-0 z-50 w-48 rounded-xl border shadow-2xl p-2 grid grid-cols-6 gap-1.5 ${cardCls}`}>
+                  {['#334155', '#0F172A', ...CARD_PALETTE.map((c) => c.hex)].slice(0, 18).map((hex) => (
+                    <button
+                      key={hex}
+                      onClick={() => {
+                        onUpdateConnector?.({ ...conn, colorHex: hex });
+                        setConnToolbarMenu(null);
+                      }}
+                      style={{ backgroundColor: hex }}
+                      aria-label={`Line color ${hex}`}
+                      className="w-6 h-6 rounded-md border border-black/15 hover:scale-110 transition-transform"
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 3. Line Thickness */}
+            <ToolTooltip label="Line Width">
+              <select
+                disabled={conn.locked}
+                value={curWidth}
+                onChange={(e) => onUpdateConnector?.({ ...conn, strokeWidth: Number(e.target.value) })}
+                className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none disabled:opacity-40"
+                aria-label="Line Width"
+              >
+                {[1, 2, 3, 4, 6, 8].map((w) => (
+                  <option key={w} value={w} className="text-slate-900">{w}px</option>
+                ))}
+              </select>
+            </ToolTooltip>
+
+            {/* 4. Line Style Popover (Dashes, Double, Text Pill, Line Jump, Endpoint Size) */}
+            <div className="relative">
+              <ToolTooltip label="Line Style (Solid, Double, Jump, Text Pill)" disabled={connToolbarMenu === 'STYLE'}>
+                <button
+                  disabled={conn.locked}
+                  onClick={() => setConnToolbarMenu((m) => (m === 'STYLE' ? null : 'STYLE'))}
+                  className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1 disabled:opacity-40 ${
+                    connToolbarMenu === 'STYLE' ? 'bg-slate-500/15' : ''
+                  }`}
+                  aria-label="Line Style"
+                >
+                  <svg viewBox="0 0 24 8" className="w-6 h-2.5" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="4"
+                      x2="23"
+                      y2="4"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeDasharray={connectorDashArray(curDash)}
+                    />
+                  </svg>
+                </button>
+              </ToolTooltip>
+              {connToolbarMenu === 'STYLE' && (
+                <div className={`absolute ${vMenu} left-0 z-50 w-56 rounded-xl border shadow-2xl p-3 space-y-2.5 ${cardCls}`}>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {CONNECTOR_DASH_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.style}
+                        onClick={() =>
+                          onUpdateConnector?.({ ...conn, dashStyle: opt.style, dashed: opt.style !== 'solid' })
+                        }
+                        title={opt.label}
+                        aria-label={opt.label}
+                        className={`py-2 px-1.5 rounded-lg border flex items-center justify-center ${
+                          curDash === opt.style ? 'border-[#2888FA] bg-[#EFF6FF]/60' : 'border-transparent hover:bg-slate-500/10'
+                        }`}
+                      >
+                        <svg viewBox="0 0 32 8" className="w-8 h-2" aria-hidden="true">
+                          <line x1="1" y1="4" x2="31" y2="4" stroke="currentColor" strokeWidth="2" strokeDasharray={opt.dashArray} />
+                        </svg>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1 border-t border-slate-500/15 pt-2">
+                    <button
+                      onClick={() => onUpdateConnector?.({ ...conn, doubleLine: !conn.doubleLine })}
+                      title="Double Line"
+                      className={`py-1.5 rounded-lg flex items-center justify-center text-[11px] font-bold ${
+                        conn.doubleLine ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      =
+                    </button>
+                    <button
+                      onClick={() => {
+                        onUpdateConnector?.({ ...conn, textPill: conn.textPill === false });
+                        setEditingConnLabel(conn.id);
+                        setConnLabelDraft(conn.label || '');
+                      }}
+                      title="Text Pill / Label"
+                      className={`py-1.5 rounded-lg flex items-center justify-center text-[10px] font-bold ${
+                        conn.textPill !== false && conn.label ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      [ab]
+                    </button>
+                    <button
+                      onClick={() => onUpdateConnector?.({ ...conn, lineJump: !conn.lineJump })}
+                      title="Line Jump"
+                      className={`py-1.5 rounded-lg flex items-center justify-center text-[11px] font-bold ${
+                        conn.lineJump ? 'bg-[#FFF7ED] text-[#AB4200]' : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      ⌒
+                    </button>
+                    <button
+                      onClick={() => {
+                        setEditingConnLabel(conn.id);
+                        setConnLabelDraft(conn.label || '');
+                        setConnToolbarMenu(null);
+                      }}
+                      title="Edit Label Text"
+                      className="py-1.5 rounded-lg flex items-center justify-center text-[11px] hover:bg-slate-500/10"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                    <span className="opacity-75">Endpoint size</span>
+                    <select
+                      value={curScale}
+                      onChange={(e) => onUpdateConnector?.({ ...conn, endpointScale: Number(e.target.value) })}
+                      className="rounded border border-slate-300/60 bg-transparent px-2 py-0.5 font-medium outline-none"
+                    >
+                      {ENDPOINT_SCALES.map((s) => (
+                        <option key={s} value={s} className="text-slate-900">{s}x</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* 5. Start Endpoint Style Dropdown */}
+            <div className="relative">
+              <ToolTooltip label="Start Endpoint" disabled={connToolbarMenu === 'LEFT_ARROW'}>
+                <button
+                  disabled={conn.locked}
+                  onClick={() => setConnToolbarMenu((m) => (m === 'LEFT_ARROW' ? null : 'LEFT_ARROW'))}
+                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-0.5 disabled:opacity-40"
+                  aria-label="Start Endpoint"
+                >
+                  <ConnectorArrowEndIcon kind={curStartArrow} flip className="w-6 h-3" />
+                </button>
+              </ToolTooltip>
+              {connToolbarMenu === 'LEFT_ARROW' && (
+                <div className={`absolute ${vMenu} left-0 z-50 w-28 max-h-60 overflow-y-auto rounded-xl border shadow-2xl py-1 ${cardCls}`}>
+                  {CONNECTOR_ARROW_OPTIONS.map((opt) => (
+                    <button
+                      key={`s-${opt.kind}`}
+                      onClick={() => {
+                        onUpdateConnector?.({ ...conn, startArrow: opt.kind });
+                        setConnToolbarMenu(null);
+                      }}
+                      title={opt.label}
+                      className={`w-full px-3 py-1.5 flex items-center justify-center ${
+                        curStartArrow === opt.kind
+                          ? 'bg-slate-500/15 border-l-2 border-[#282C33]'
+                          : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      <ConnectorArrowEndIcon kind={opt.kind} flip />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* 6. Swap Endpoints Direction */}
+            <ToolTooltip label="Swap Line Endpoints">
+              <button
+                disabled={conn.locked}
+                onClick={() =>
+                  onUpdateConnector?.({
+                    ...conn,
+                    startArrow: curEndArrow,
+                    endArrow: curStartArrow,
+                    hasArrowHead: curStartArrow !== 'NONE',
+                  })
+                }
+                className="p-1.5 rounded-lg hover:bg-slate-500/15 disabled:opacity-40"
+                aria-label="Swap Line Endpoints"
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+              </button>
+            </ToolTooltip>
+
+            {/* 7. End Endpoint Style Dropdown */}
+            <div className="relative">
+              <ToolTooltip label="End Endpoint" disabled={connToolbarMenu === 'RIGHT_ARROW'}>
+                <button
+                  disabled={conn.locked}
+                  onClick={() => setConnToolbarMenu((m) => (m === 'RIGHT_ARROW' ? null : 'RIGHT_ARROW'))}
+                  className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-0.5 disabled:opacity-40"
+                  aria-label="End Endpoint"
+                >
+                  <ConnectorArrowEndIcon kind={curEndArrow} className="w-6 h-3" />
+                </button>
+              </ToolTooltip>
+              {connToolbarMenu === 'RIGHT_ARROW' && (
+                <div className={`absolute ${vMenu} right-0 z-50 w-28 max-h-60 overflow-y-auto rounded-xl border shadow-2xl py-1 ${cardCls}`}>
+                  {CONNECTOR_ARROW_OPTIONS.map((opt) => (
+                    <button
+                      key={`e-${opt.kind}`}
+                      onClick={() => {
+                        onUpdateConnector?.({
+                          ...conn,
+                          endArrow: opt.kind,
+                          hasArrowHead: opt.kind !== 'NONE',
+                        });
+                        setConnToolbarMenu(null);
+                      }}
+                      title={opt.label}
+                      className={`w-full px-3 py-1.5 flex items-center justify-center ${
+                        curEndArrow === opt.kind
+                          ? 'bg-slate-500/15 border-l-2 border-[#282C33]'
+                          : 'hover:bg-slate-500/10'
+                      }`}
+                    >
+                      <ConnectorArrowEndIcon kind={opt.kind} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <div className={`w-px h-4 mx-0.5 ${darkTheme ? 'bg-slate-700' : 'bg-slate-300'}`} />
+
+            {/* Inline Label Editor */}
             {editingConnLabel === conn.id ? (
               <form
                 onSubmit={(e) => {
@@ -2504,47 +3172,36 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             ) : (
               <ToolTooltip label={conn.label ? 'Edit Label' : 'Add Label'}>
                 <button
+                  disabled={conn.locked}
                   onClick={() => {
                     setEditingConnLabel(conn.id);
                     setConnLabelDraft(conn.label || '');
                   }}
-                  className={`px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 ${
-                    darkTheme ? 'hover:bg-slate-800' : 'hover:bg-[#F2F3F5]'
-                  }`}
+                  className="px-2 py-1 rounded-lg text-[11px] font-medium flex items-center gap-1 hover:bg-slate-500/15 disabled:opacity-40"
                 >
                   <Edit3 className="w-3 h-3" /> {conn.label ? conn.label : 'Label'}
                 </button>
               </ToolTooltip>
             )}
-            <ToolTooltip label="Toggle Arrowhead" shortcut="Shift+W">
+
+            {/* 8. Lock Line Toggle */}
+            <ToolTooltip label={conn.locked ? 'Unlock Line' : 'Lock Line'}>
               <button
-                onClick={() => onUpdateConnector?.({ ...conn, hasArrowHead: !conn.hasArrowHead })}
-                className={`px-2 py-1 rounded-lg font-semibold ${
-                  conn.hasArrowHead
-                    ? 'bg-[#282C33] text-white'
-                    : darkTheme
-                      ? 'hover:bg-slate-800'
-                      : 'hover:bg-[#F2F3F5]'
-                }`}
+                onClick={() => onUpdateConnector?.({ ...conn, locked: !conn.locked })}
+                className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${conn.locked ? 'text-[#FA7811]' : ''}`}
+                aria-label={conn.locked ? 'Unlock Line' : 'Lock Line'}
               >
-                →
+                {conn.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
               </button>
             </ToolTooltip>
-            {CARD_PALETTE.slice(0, 4).map((c) => (
-              <ToolTooltip key={c.hex} label={c.name}>
-                <button
-                  onClick={() => onUpdateConnector?.({ ...conn, colorHex: c.hex })}
-                  style={{ backgroundColor: c.hex }}
-                  className="w-4 h-4 rounded-full border border-black/15"
-                  aria-label={c.name}
-                />
-              </ToolTooltip>
-            ))}
-            <ToolTooltip label="Delete Connector" shortcut="Del">
+
+            {/* Delete Line */}
+            <ToolTooltip label="Delete Line" shortcut="Del">
               <button
+                disabled={conn.locked}
                 onClick={() => onDeleteConnector?.(conn.id)}
-                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500"
-                aria-label="Delete Connector"
+                className="p-1.5 rounded-lg hover:bg-rose-500/15 text-rose-500 disabled:opacity-40"
+                aria-label="Delete Line"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

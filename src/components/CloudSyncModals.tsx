@@ -2,9 +2,10 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   Cloud,
-  Copy,
   Database,
+  Edit3,
   ExternalLink,
+  Eye,
   KeyRound,
   Link2,
   RefreshCw,
@@ -13,7 +14,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { Board, MIRO_STICKY_PALETTE } from '../types';
+import { Board, MIRO_STICKY_PALETTE, SharePermission } from '../types';
+import { copyTextReliable } from '../utils/shareLink';
 import { ToolTooltip } from './ToolTooltip';
 import {
   clearDriveToken,
@@ -224,8 +226,8 @@ interface ShareBoardModalProps {
   cloudSynced: boolean;
   driveConnected: boolean;
   onToggleShared: (shared: boolean) => Promise<void>;
-  onCopyLink: () => void;
-  onCopyJoinCode: () => void;
+  onChangePermission: (permission: SharePermission) => Promise<void>;
+  onGenerateShareUrl: (permission: SharePermission) => Promise<string>;
   onSaveToDrive: () => Promise<void>;
   onClose: () => void;
 }
@@ -236,14 +238,31 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
   cloudSynced,
   driveConnected,
   onToggleShared,
-  onCopyLink,
-  onCopyJoinCode,
+  onChangePermission,
+  onGenerateShareUrl,
   onSaveToDrive,
   onClose,
 }) => {
   const [busy, setBusy] = useState(false);
-  const shareUrl =
-    typeof window !== 'undefined' ? `${window.location.origin}/#/document/${board.id}?share=1` : '';
+  const [copied, setCopied] = useState(false);
+  const [permission, setPermission] = useState<SharePermission>(board.sharePermission ?? 'EDIT');
+  const [shareUrl, setShareUrl] = useState(() =>
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/#/document/${board.id}?share=1&perm=${
+          (board.sharePermission ?? 'EDIT') === 'VIEW' ? 'view' : 'edit'
+        }`
+      : '',
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    void onGenerateShareUrl(permission).then((url) => {
+      if (!cancelled && url) setShareUrl(url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [permission, onGenerateShareUrl]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -255,6 +274,19 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  const handleCopy = async () => {
+    setBusy(true);
+    try {
+      const url = await onGenerateShareUrl(permission);
+      setShareUrl(url);
+      await copyTextReliable(url);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={onClose}>
@@ -275,7 +307,7 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
             <div className="min-w-0">
               <div className="font-bold">Live Collaboration ({peerCount} active)</div>
               <div className="text-[11px] text-[#6B7280] truncate">
-                {cloudSynced ? 'Published to Cloud' : isSupabaseConfigured() ? 'Enable Live sharing to sync online' : 'Live across open browser tabs'}
+                {cloudSynced ? 'Published online' : isSupabaseConfigured() ? 'Enable Live sharing to sync online' : 'Shareable snapshot link ready'}
               </div>
             </div>
           </div>
@@ -297,35 +329,66 @@ export const ShareBoardModal: React.FC<ShareBoardModalProps> = ({
           </button>
         </div>
 
+        {/* Link Permission Selector: View only vs Can edit */}
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-[#4B5563]">Anyone with the link can</label>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setPermission('VIEW');
+                void onChangePermission('VIEW');
+              }}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                permission === 'VIEW'
+                  ? 'border-[#2888FA] bg-[#EFF6FF] text-[#1071E5]'
+                  : 'border-[#DFE3E8] bg-[#FAFBFC] text-[#4B5563] hover:bg-[#F2F3F5]'
+              }`}
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Can view only</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPermission('EDIT');
+                void onChangePermission('EDIT');
+              }}
+              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors ${
+                permission === 'EDIT'
+                  ? 'border-[#2888FA] bg-[#EFF6FF] text-[#1071E5]'
+                  : 'border-[#DFE3E8] bg-[#FAFBFC] text-[#4B5563] hover:bg-[#F2F3F5]'
+              }`}
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Can view &amp; edit</span>
+            </button>
+          </div>
+        </div>
+
         <div className="space-y-2">
           <label className="text-xs font-semibold text-[#4B5563]">Shareable Board Link</label>
           <div className="flex gap-2">
             <input
               readOnly
               value={shareUrl}
+              onFocus={(e) => e.currentTarget.select()}
               className="flex-1 min-w-0 rounded-lg border border-[#CED4DB] bg-[#FAFBFC] px-2.5 py-1.5 text-xs font-mono text-[#282C33]"
             />
             <button
-              onClick={onCopyLink}
-              className="px-3 py-1.5 rounded-lg bg-[#2888FA] text-white text-xs font-semibold flex items-center gap-1 shrink-0"
+              disabled={busy}
+              onClick={() => void handleCopy()}
+              className="px-3 py-1.5 rounded-lg bg-[#2888FA] hover:bg-[#1071E5] text-white text-xs font-semibold flex items-center gap-1 shrink-0 disabled:opacity-60"
             >
-              <Link2 className="w-3.5 h-3.5" /> Copy
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Link2 className="w-3.5 h-3.5" />}
+              <span>{copied ? 'Copied!' : 'Copy Link'}</span>
             </button>
           </div>
-        </div>
-
-        <div className="space-y-2">
-          <label className="text-xs font-semibold text-[#4B5563]">6-Digit Join ID</label>
-          <div className="p-3 rounded-xl bg-[#FAFBFC] border border-[#DFE3E8] flex items-center justify-between">
-            <span className="font-mono font-bold text-lg tracking-wider">{board.joinCode || 'Pending'}</span>
-            <button
-              disabled={!board.joinCode}
-              onClick={onCopyJoinCode}
-              className="px-3 py-1 rounded-lg bg-[#282C33] text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-40"
-            >
-              <Copy className="w-3.5 h-3.5" /> Copy ID
-            </button>
-          </div>
+          <p className="text-[11px] text-[#6B7280]">
+            {permission === 'VIEW'
+              ? 'Recipients can view, zoom, and pan this board without editing.'
+              : 'Recipients with this link can view and make changes to this board.'}
+          </p>
         </div>
 
         <div className="pt-2 border-t border-[#F2F3F5] flex items-center justify-between gap-2 text-xs">

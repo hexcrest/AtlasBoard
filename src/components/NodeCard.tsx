@@ -48,8 +48,11 @@ interface NodeCardProps {
   presentationActive: boolean;
   votingActive?: boolean;
   passThrough?: boolean;
+  readOnly?: boolean;
   connectToolActive?: boolean;
   snapPort?: PortSide | null;
+  autoEditNodeId?: string | null;
+  onAutoEditConsumed?: () => void;
   onVoteNode?: (id: string) => void;
   onSelect: (id: string, additive: boolean) => void;
   onDragStartNode: (id: string, e: React.PointerEvent) => void;
@@ -76,8 +79,11 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   presentationActive,
   votingActive,
   passThrough = false,
+  readOnly = false,
   connectToolActive = false,
   snapPort = null,
+  autoEditNodeId = null,
+  onAutoEditConsumed,
   onVoteNode,
   onSelect,
   onDragStartNode,
@@ -103,6 +109,28 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const longPressTimer = useRef<number | null>(null);
   const cancelEditRef = useRef(false);
+  const pointerTapRef = useRef<{ x: number; y: number; wasSelected: boolean } | null>(null);
+  const inlineInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (autoEditNodeId === node.id && !readOnly && !node.locked) {
+      const isPlaceholderTitle = node.title === 'Type something' || node.title === 'Double-click to edit sticky note';
+      const isPlaceholderBody = node.content === 'Double-click to edit sticky note';
+      cancelEditRef.current = false;
+      setInlineTitle(isPlaceholderTitle ? '' : node.title);
+      setInlineBody(isPlaceholderBody ? '' : node.content);
+      setInlineEditing(true);
+      onAutoEditConsumed?.();
+    }
+  }, [autoEditNodeId, node.id, node.title, node.content, node.locked, readOnly, onAutoEditConsumed]);
+
+  useEffect(() => {
+    if (inlineEditing) {
+      window.setTimeout(() => {
+        inlineInputRef.current?.focus();
+      }, 0);
+    }
+  }, [inlineEditing]);
 
   useEffect(() => {
     return () => {
@@ -245,7 +273,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         if (e.button !== 0) return;
         e.stopPropagation();
         if (inlineEditing) return;
-        if (connectToolActive && !isDivider) {
+        if (connectToolActive && !isDivider && !readOnly) {
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
@@ -260,12 +288,15 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           onStartConnect(node.id, nearest, portWorldPosition(node, nearest), e);
           return;
         }
+        pointerTapRef.current = { x: e.clientX, y: e.clientY, wasSelected: isSelected };
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
-        if (!node.locked) onDragStartNode(node.id, e);
-        if (longPressTimer.current) clearTimeout(longPressTimer.current);
-        longPressTimer.current = window.setTimeout(() => {
-          onSpotlightToggle(node.id);
-        }, 650);
+        if (!node.locked && !readOnly) onDragStartNode(node.id, e);
+        if (!readOnly) {
+          if (longPressTimer.current) clearTimeout(longPressTimer.current);
+          longPressTimer.current = window.setTimeout(() => {
+            onSpotlightToggle(node.id);
+          }, 650);
+        }
       }}
       onContextMenu={(e) => e.preventDefault()}
       onPointerMove={() => {
@@ -274,13 +305,31 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           longPressTimer.current = null;
         }
       }}
-      onPointerUp={() => {
+      onPointerUp={(e) => {
         if (longPressTimer.current) {
           clearTimeout(longPressTimer.current);
           longPressTimer.current = null;
         }
+        const tap = pointerTapRef.current;
+        pointerTapRef.current = null;
+        if (
+          tap &&
+          tap.wasSelected &&
+          !inlineEditing &&
+          !readOnly &&
+          !node.locked &&
+          !connectToolActive &&
+          node.type === 'TEXT' &&
+          Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 4
+        ) {
+          const isPlaceholderTitle = node.title === 'Type something';
+          cancelEditRef.current = false;
+          setInlineTitle(isPlaceholderTitle ? '' : node.title);
+          setInlineEditing(true);
+        }
       }}
       onPointerCancel={() => {
+        pointerTapRef.current = null;
         if (longPressTimer.current) {
           clearTimeout(longPressTimer.current);
           longPressTimer.current = null;
@@ -290,7 +339,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         e.stopPropagation();
         if (node.type === 'FRAME') onOpenSubBoard(node);
         else if (node.type === 'PDF') onOpenPdfFullscreen(node.id);
-        else if (node.locked) return;
+        else if (readOnly || node.locked) return;
         else if (node.type === 'SHAPE' || node.type === 'TEXT' || isSticky) {
           const isPlaceholderTitle = node.title === 'Type something' || node.title === 'Double-click to edit sticky note';
           const isPlaceholderBody = node.content === 'Double-click to edit sticky note';
@@ -663,15 +712,23 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               >
                 {inlineEditing ? (
                   <textarea
+                    ref={inlineInputRef}
                     autoFocus
                     value={inlineTitle}
+                    placeholder="Type text..."
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
                     onChange={(e) => setInlineTitle(e.target.value)}
                     onKeyDown={(e) => {
+                      e.stopPropagation();
                       if (e.key === 'Escape') {
                         e.preventDefault();
                         cancelEditRef.current = true;
                         setInlineTitle(node.title);
                         setInlineEditing(false);
+                      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                        e.preventDefault();
+                        (e.target as HTMLTextAreaElement).blur();
                       }
                     }}
                     onBlur={() => {
@@ -680,14 +737,15 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                         return;
                       }
                       setInlineEditing(false);
-                      if (inlineTitle !== node.title) {
-                        onUpdateNode({ ...node, title: inlineTitle, updatedAt: Date.now() }, true);
+                      const clean = inlineTitle;
+                      if (clean !== node.title) {
+                        onUpdateNode({ ...node, title: clean || 'Type something', updatedAt: Date.now() }, true);
                       }
                     }}
-                    className="w-full h-full bg-white/95 text-slate-900 rounded px-2 py-1 outline-none border border-[#2888FA] resize-none"
+                    className="w-full h-full bg-transparent text-inherit rounded px-1.5 py-0.5 outline-none ring-1 ring-[#2888FA]/80 resize-none"
                   />
                 ) : (
-                  <div className={`whitespace-pre-wrap leading-snug w-full ${node.title === 'Type something' ? 'text-[#9CA3AF]' : ''}`}>
+                  <div className={`whitespace-pre-wrap leading-snug w-full cursor-text ${node.title === 'Type something' ? 'text-[#9CA3AF]' : ''}`}>
                     {node.title || 'Type something'}
                   </div>
                 )}
@@ -1131,7 +1189,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       )}
 
       {/* Lucidchart 4 Corner Resize Handles + Rotation Handle */}
-      {isSelected && !presentationActive && !node.locked && (
+      {isSelected && !presentationActive && !node.locked && !readOnly && (
         <>
           <div
             onPointerDown={(e) => {
@@ -1187,7 +1245,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       )}
 
       {/* Edge Ports (visible on selection, hover, or during active connection; unobstructed above toolbar) */}
-      {zoom >= 0.35 && !presentationActive && !isDivider && (
+      {zoom >= 0.35 && !presentationActive && !isDivider && !readOnly && (
         <>
           {(['TOP', 'RIGHT', 'BOTTOM', 'LEFT'] as PortSide[]).map((port) => {
             const isSnapHit = snapPort === port;

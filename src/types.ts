@@ -33,6 +33,18 @@ export type ContainerKind =
 export type KanbanStatus = 'NONE' | 'TODO' | 'DOING' | 'DONE';
 export type PortSide = 'TOP' | 'RIGHT' | 'BOTTOM' | 'LEFT';
 export type ConnectorStyle = 'BEZIER' | 'ORTHOGONAL' | 'STRAIGHT' | 'CYCLICAL' | 'SKETCH';
+export type ConnectorArrowEnd =
+  | 'NONE'
+  | 'ARROW'
+  | 'TRIANGLE_FILLED'
+  | 'TRIANGLE_HOLLOW'
+  | 'DIAMOND_FILLED'
+  | 'DIAMOND_HOLLOW'
+  | 'OPEN_V'
+  | 'BAR'
+  | 'CIRCLE_FILLED';
+export type ConnectorDashStyle = 'solid' | 'dashed' | 'long-dash' | 'dash-dot' | 'dotted' | 'tight-dot';
+export type SharePermission = 'VIEW' | 'EDIT';
 export type GridStyle = 'SQUARE' | 'DOT' | 'NONE';
 export type CanvasToolMode =
   | 'SELECT'
@@ -97,6 +109,7 @@ export interface Board {
   starred?: boolean;
   trashed?: boolean;
   shared?: boolean;
+  sharePermission?: SharePermission;
   joinCode?: string;
   driveFileId?: string;
   driveFolderId?: string | null;
@@ -158,12 +171,23 @@ export interface BoardConnector {
   boardId: string;
   fromNodeId: string;
   toNodeId: string;
+  fromPoint?: { x: number; y: number };
+  toPoint?: { x: number; y: number };
   fromPort: PortSide;
   toPort: PortSide;
   label: string;
   style: ConnectorStyle;
   colorHex: string;
   hasArrowHead: boolean;
+  startArrow?: ConnectorArrowEnd;
+  endArrow?: ConnectorArrowEnd;
+  strokeWidth?: number;
+  dashStyle?: ConnectorDashStyle;
+  doubleLine?: boolean;
+  lineJump?: boolean;
+  textPill?: boolean;
+  endpointScale?: number;
+  locked?: boolean;
   dashed?: boolean;
 }
 
