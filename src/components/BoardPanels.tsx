@@ -192,7 +192,8 @@ export const NodeEditorModal: React.FC<{
 }> = ({ node, darkTheme, onSave, onClose }) => {
   const isImageDataUri = node.type === 'IMAGE' && node.content.startsWith('data:image/');
   const [title, setTitle] = useState(node.title);
-  const [content, setContent] = useState(isImageDataUri ? '' : node.content);
+  const [content, setContent] = useState(isImageDataUri ? '' : node.type === 'LINK' ? (node.linkUrl || node.content) : node.content);
+  const [linkDesc, setLinkDesc] = useState(node.linkDescription || '');
   const [tagsText, setTagsText] = useState(node.tags.join(', '));
   const [colorHex, setColorHex] = useState(node.colorHex);
   const [checklist, setChecklist] = useState<ChecklistItem[]>(node.checklist);
@@ -203,7 +204,8 @@ export const NodeEditorModal: React.FC<{
   useEffect(() => {
     const isDataUri = node.type === 'IMAGE' && node.content.startsWith('data:image/');
     setTitle(node.title);
-    setContent(isDataUri ? '' : node.content);
+    setContent(isDataUri ? '' : node.type === 'LINK' ? (node.linkUrl || node.content) : node.content);
+    setLinkDesc(node.linkDescription || '');
     setTagsText(node.tags.join(', '));
     setColorHex(node.colorHex);
     setChecklist(node.checklist);
@@ -237,11 +239,27 @@ export const NodeEditorModal: React.FC<{
           <textarea
             value={content}
             onChange={(e) => setContent(e.target.value)}
-            rows={5}
-            placeholder={node.type === 'CODE' ? 'Paste source code...' : 'Markdown / notes / caption...'}
+            rows={node.type === 'LINK' ? 2 : 5}
+            placeholder={
+              node.type === 'CODE'
+                ? 'Paste source code...'
+                : node.type === 'LINK'
+                  ? 'https://example.com'
+                  : 'Markdown / notes / caption...'
+            }
             className={`w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-sm outline-none focus:border-sky-400 ${
               node.type === 'CODE' ? 'font-mono text-xs' : ''
             }`}
+          />
+        )}
+
+        {node.type === 'LINK' && (
+          <textarea
+            value={linkDesc}
+            onChange={(e) => setLinkDesc(e.target.value)}
+            rows={2}
+            placeholder="Link description (optional)"
+            className="w-full rounded-xl border border-slate-600/40 bg-transparent px-3 py-2 text-sm outline-none focus:border-sky-400"
           />
         )}
 
@@ -366,6 +384,12 @@ export const NodeEditorModal: React.FC<{
                 ...node,
                 title,
                 content: isImageDataUri ? node.content : content,
+                ...(node.type === 'LINK'
+                  ? {
+                      linkUrl: content.trim() || node.linkUrl,
+                      linkDescription: linkDesc.trim(),
+                    }
+                  : {}),
                 tags,
                 colorHex,
                 ...(node.stickyFillHex ? { stickyFillHex: colorHex } : {}),

@@ -5,8 +5,10 @@ import {
   ChevronRight,
   Copy,
   Edit3,
+  ExternalLink,
   FileText,
   FolderOpen,
+  Globe,
   Image as ImageIcon,
   LayoutGrid,
   Lock,
@@ -205,34 +207,48 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   const isTextNode = node.type === 'TEXT';
   const isDivider = node.type === 'DIVIDER';
   const isFrameNode = node.type === 'FRAME';
+  const isImageNode = node.type === 'IMAGE';
+  const isLinkNode = node.type === 'LINK';
   const shapeFill = node.fillHex || '#FFFFFF';
   const shapeStroke = node.borderColorHex || (node.colorHex === '#2888FA' ? '#334155' : node.colorHex);
   const strokeDash = node.borderStyle === 'dashed' ? '7 5' : node.borderStyle === 'dotted' ? '2 4' : undefined;
-  const cardBg = isTextNode || isDivider
+  const cardBg = isTextNode || isDivider || isImageNode
     ? 'transparent'
     : isSticky
       ? node.stickyFillHex!
       : isFrameNode
         ? node.fillHex || (darkTheme ? 'rgba(35, 37, 42, 0.55)' : 'rgba(255, 255, 255, 0.55)')
-        : node.type === 'SHAPE'
-          ? shapeFill
-          : darkTheme
-            ? '#2B2D31'
-            : '#FFFFFF';
+        : isLinkNode
+          ? darkTheme
+            ? '#23252A'
+            : '#FFFFFF'
+          : node.type === 'SHAPE'
+            ? shapeFill
+            : darkTheme
+              ? '#2B2D31'
+              : '#FFFFFF';
 
   const borderColor = isSelected
     ? '#2888FA'
     : isTextNode || isDivider
       ? 'transparent'
-      : isSticky
-        ? 'rgba(15,23,42,0.12)'
-        : isFrameNode
-          ? node.borderStyle === 'none'
-            ? 'transparent'
-            : node.borderColorHex || (darkTheme ? '#64748B' : '#94A3B8')
-          : darkTheme
-            ? '#3F424B'
-            : '#DCE2EC';
+      : isImageNode
+        ? node.borderStyle && node.borderStyle !== 'none'
+          ? node.borderColorHex || '#334155'
+          : 'transparent'
+        : isSticky
+          ? 'rgba(15,23,42,0.12)'
+          : isFrameNode
+            ? node.borderStyle === 'none'
+              ? 'transparent'
+              : node.borderColorHex || (darkTheme ? '#64748B' : '#94A3B8')
+            : isLinkNode
+              ? darkTheme
+                ? '#475569'
+                : '#94A3B8'
+              : darkTheme
+                ? '#3F424B'
+                : '#DCE2EC';
 
   const textPrimary = isSticky
     ? isDarkHex(node.stickyFillHex)
@@ -436,26 +452,43 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         style={{
           backgroundColor: isCustomVectorShape ? 'transparent' : cardBg,
           borderColor: isCustomVectorShape ? 'transparent' : borderColor,
-          borderStyle: isFrameNode ? (node.borderStyle || 'solid') : undefined,
-          borderWidth: isCustomVectorShape || isTextNode ? 0 : isFrameNode ? (node.borderStyle === 'none' ? 0 : 1.5) : 1,
+          borderStyle: isFrameNode || isImageNode ? (node.borderStyle || 'solid') : undefined,
+          borderWidth:
+            isCustomVectorShape || isTextNode
+              ? 0
+              : isImageNode
+                ? node.borderStyle && node.borderStyle !== 'none'
+                  ? 1.5
+                  : 0
+                : isFrameNode
+                  ? node.borderStyle === 'none'
+                    ? 0
+                    : 1.5
+                  : 1,
           borderRadius: isCustomVectorShape
             ? 0
             : isCircle
               ? '9999px'
               : isSticky
                 ? `${3 * uiScale}px`
-                : isFrameNode
-                  ? '4px'
-                  : `${8 * uiScale}px`,
+                : isImageNode
+                  ? '2px'
+                  : isLinkNode
+                    ? '6px'
+                    : isFrameNode
+                      ? '4px'
+                      : `${8 * uiScale}px`,
         }}
         className={`w-full h-full flex flex-col ${
           isCustomVectorShape || isTextNode
             ? ''
-            : isSticky
-              ? 'overflow-hidden border shadow-[0_8px_18px_-4px_rgba(15,23,42,0.22)]'
-              : isFrameNode
-                ? 'overflow-hidden border shadow-xs'
-                : 'overflow-hidden border shadow-md'
+            : isImageNode
+              ? 'overflow-hidden'
+              : isSticky
+                ? 'overflow-hidden border shadow-[0_8px_18px_-4px_rgba(15,23,42,0.22)]'
+                : isFrameNode || isLinkNode
+                  ? 'overflow-hidden border shadow-xs'
+                  : 'overflow-hidden border shadow-md'
         } transition-opacity relative`}
       >
         {isCustomVectorShape && (() => {
@@ -682,8 +715,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           );
         })()}
 
-        {/* Header Bar (for non-shape, non-sticky, non-text, non-frame nodes) */}
-        {node.type !== 'SHAPE' && node.type !== 'TEXT' && !isSticky && !isFrameNode && (
+        {/* Header Bar (for Note cards, PDFs, Code snippets, Voice memos) */}
+        {node.type !== 'SHAPE' && node.type !== 'TEXT' && !isSticky && !isFrameNode && !isImageNode && !isLinkNode && (
           <div
             style={{
               backgroundColor: node.colorHex,
@@ -731,8 +764,114 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           </div>
         )}
 
+        {/* Frameless Full-Bleed Image Rendering (Lucidchart style, visible at all zoom levels) */}
+        {isImageNode && (() => {
+          const imgSrc = imageUrl || (node.content?.startsWith('data:image/') ? node.content : null);
+          return (
+            <div className="w-full h-full relative overflow-hidden flex items-center justify-center">
+              {imgSrc ? (
+                <img
+                  src={imgSrc}
+                  alt={node.title || 'Image'}
+                  style={{ objectFit: node.imageFit === 'cover' ? 'cover' : 'contain' }}
+                  className="w-full h-full pointer-events-none select-none block"
+                  draggable={false}
+                />
+              ) : (
+                <div className="w-full h-full bg-slate-100/80 flex items-center justify-center">
+                  <ImageIcon className="w-8 h-8 opacity-40" />
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Lucidchart Link Preview Card (visible at zoom >= 0.14) */}
+        {isLinkNode && (() => {
+          const images = node.linkImages ?? [];
+          const idx = Math.max(0, Math.min(images.length - 1, node.linkImageIndex ?? 0));
+          const previewSrc = images[idx] || node.linkFavicon || '';
+          const href = node.linkUrl || node.content || '#';
+          const favSrc = node.linkFavicon || '';
+          return (
+            <div className="w-full h-full flex flex-col overflow-hidden">
+              <div className="relative h-[52%] w-full bg-[#F8FAFC] border-b border-[#E2E8F0] flex items-center justify-center overflow-hidden shrink-0">
+                {previewSrc ? (
+                  <img
+                    src={previewSrc}
+                    alt={node.title || 'Link preview'}
+                    className="w-full h-full object-cover pointer-events-none select-none"
+                    draggable={false}
+                    onError={(e) => {
+                      (e.currentTarget as HTMLImageElement).style.display = 'none';
+                    }}
+                  />
+                ) : (
+                  <Globe className="w-8 h-8 text-slate-400" />
+                )}
+                {href && href !== '#' && (
+                  <button
+                    type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.open(href, '_blank', 'noopener,noreferrer');
+                    }}
+                    title={`Open ${href}`}
+                    aria-label="Open link in new tab"
+                    className={`w-8 h-8 rounded-full bg-white/95 hover:bg-white text-[#282C33] border border-[#CBD5E1] shadow-md flex items-center justify-center transition-opacity absolute ${
+                      isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                    }`}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div
+                style={{ padding: `${8 * uiScale}px ${10 * uiScale}px` }}
+                className="flex-1 min-h-0 flex flex-col justify-between gap-1 text-left overflow-hidden"
+              >
+                <div className="flex items-start gap-2 min-w-0">
+                  {favSrc ? (
+                    <img
+                      src={favSrc}
+                      alt=""
+                      className="w-4 h-4 rounded-xs shrink-0 mt-0.5 pointer-events-none"
+                      draggable={false}
+                    />
+                  ) : (
+                    <Globe className="w-4 h-4 text-slate-400 shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div
+                      style={{ fontSize: `${Math.max(10, 12.5 * uiScale)}px` }}
+                      className={`font-bold leading-snug line-clamp-3 break-words ${textPrimary}`}
+                    >
+                      {node.title || node.linkSiteName || href}
+                    </div>
+                    <div
+                      style={{ fontSize: `${Math.max(9, 11 * uiScale)}px` }}
+                      className={`truncate mt-0.5 ${textSecondary}`}
+                    >
+                      {node.linkSiteName || href}
+                    </div>
+                  </div>
+                </div>
+                {node.linkDescription && (
+                  <p
+                    style={{ fontSize: `${Math.max(8.5, 10 * uiScale)}px` }}
+                    className={`truncate ${textSecondary}`}
+                  >
+                    {node.linkDescription}
+                  </p>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {/* Body */}
-        {zoom >= 0.22 && (
+        {zoom >= 0.22 && !isImageNode && !isLinkNode && (
           <div
             style={{ padding: `${8 * uiScale}px`, fontSize: `${11.5 * uiScale}px` }}
             className={`flex-1 min-h-0 flex flex-col overflow-hidden ${textPrimary}`}
@@ -780,7 +919,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                         onUpdateNode({ ...node, title: clean || 'Type something', updatedAt: Date.now() }, true);
                       }
                     }}
-                    className="w-full h-full bg-transparent text-inherit rounded px-1.5 py-0.5 outline-none ring-1 ring-[#2888FA]/80 resize-none"
+                    className="w-full h-full bg-transparent text-inherit rounded px-1.5 py-0.5 border-0 outline-none ring-0 resize-none"
                   />
                 ) : (
                   <div className={`whitespace-pre-wrap leading-snug w-full cursor-text ${node.title === 'Type something' ? 'text-[#9CA3AF]' : ''}`}>
@@ -791,23 +930,32 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             )}
 
             {node.type === 'NOTE' && isSticky && (
-              <div className="flex flex-col h-full justify-center items-center text-center px-1">
+              <div
+                style={{
+                  fontSize: `${(node.fontSize ?? 14) * uiScale}px`,
+                  fontWeight: node.fontWeight ?? 'normal',
+                  fontFamily: node.fontFamily || 'Inter, sans-serif',
+                  textAlign: node.textAlign || 'center',
+                  color: node.textColorHex || undefined,
+                }}
+                className="flex flex-col h-full justify-center items-center px-1"
+              >
                 {inlineEditing ? (
                   <textarea
                     autoFocus
                     value={inlineBody}
                     placeholder="Type sticky note..."
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
                     onChange={(e) => {
                       setInlineTitle(e.target.value);
                       setInlineBody(e.target.value);
                     }}
                     onKeyDown={(e) => {
+                      e.stopPropagation();
                       if (e.key === 'Escape') {
                         e.preventDefault();
-                        cancelEditRef.current = true;
-                        setInlineTitle(node.title);
-                        setInlineBody(node.content);
-                        setInlineEditing(false);
+                        (e.target as HTMLTextAreaElement).blur();
                       }
                     }}
                     onBlur={() => {
@@ -830,14 +978,16 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                         );
                       }
                     }}
-                    style={{ fontSize: `${(node.fontSize ?? 14) * uiScale}px` }}
-                    className="w-full h-full bg-transparent text-inherit font-medium text-center outline-none ring-1 ring-[#2888FA]/60 rounded p-1 resize-none"
+                    style={{
+                      fontSize: 'inherit',
+                      fontWeight: 'inherit',
+                      fontFamily: 'inherit',
+                      textAlign: 'inherit',
+                    }}
+                    className="w-full h-full bg-transparent text-inherit border-0 outline-none ring-0 p-1 resize-none"
                   />
                 ) : (
-                  <div
-                    style={{ fontSize: `${(node.fontSize ?? 14) * uiScale}px` }}
-                    className="font-medium whitespace-pre-wrap leading-snug break-words w-full"
-                  >
+                  <div className="whitespace-pre-wrap leading-snug break-words w-full">
                     {node.content || node.title || 'Double-click sticky'}
                   </div>
                 )}
@@ -1086,15 +1236,23 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 style={{
                   fontSize: `${(node.fontSize ?? 13) * uiScale}px`,
                   fontWeight: node.fontWeight ?? 'bold',
+                  fontFamily: node.fontFamily || 'Inter, sans-serif',
+                  textAlign: node.textAlign || 'center',
                   color: node.textColorHex || undefined,
                 }}
-                className="w-full h-full flex items-center justify-center text-center relative z-10 px-2"
+                className="w-full h-full flex items-center justify-center relative z-10 px-2"
               >
                 {inlineEditing ? (
-                  <input
+                  <textarea
                     autoFocus
+                    rows={Math.max(1, Math.min(6, inlineTitle.split('\n').length))}
                     value={inlineTitle}
-                    onFocus={(e) => e.currentTarget.select()}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onClick={(e) => e.stopPropagation()}
+                    onFocus={(e) => {
+                      const el = e.currentTarget;
+                      el.setSelectionRange(el.value.length, el.value.length);
+                    }}
                     onChange={(e) => setInlineTitle(e.target.value)}
                     onBlur={() => {
                       if (cancelEditRef.current) {
@@ -1107,18 +1265,22 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                       }
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
-                      if (e.key === 'Escape') {
+                      e.stopPropagation();
+                      if (e.key === 'Escape' || (e.key === 'Enter' && !e.shiftKey)) {
                         e.preventDefault();
-                        cancelEditRef.current = true;
-                        setInlineTitle(node.title);
-                        setInlineEditing(false);
+                        (e.target as HTMLTextAreaElement).blur();
                       }
                     }}
-                    className="w-full text-center bg-transparent text-inherit rounded px-1.5 py-0.5 outline-none ring-1 ring-[#2888FA]/60"
+                    style={{
+                      fontSize: 'inherit',
+                      fontWeight: 'inherit',
+                      fontFamily: 'inherit',
+                      textAlign: 'inherit',
+                    }}
+                    className="w-full bg-transparent text-inherit border-0 outline-none ring-0 shadow-none resize-none overflow-hidden leading-snug p-0 m-0"
                   />
                 ) : (
-                  node.title
+                  <span className="whitespace-pre-wrap leading-snug break-words w-full">{node.title}</span>
                 )}
               </div>
             )}

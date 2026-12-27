@@ -1,4 +1,4 @@
-export type NodeType = 'NOTE' | 'TEXT' | 'IMAGE' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME' | 'DIVIDER';
+export type NodeType = 'NOTE' | 'TEXT' | 'IMAGE' | 'LINK' | 'PDF' | 'CODE' | 'VOICE' | 'SHAPE' | 'FRAME' | 'DIVIDER';
 export type ShapeKind =
   | 'RECTANGLE'
   | 'ROUNDED_RECT'
@@ -162,9 +162,27 @@ export interface CanvasNode {
   locked?: boolean;
   votes?: number;
   stickyFillHex?: string;
+  imageFit?: 'contain' | 'cover';
+  linkUrl?: string;
+  linkSiteName?: string;
+  linkDescription?: string;
+  linkFavicon?: string;
+  linkImages?: string[];
+  linkImageIndex?: number;
   createdAt: number;
   updatedAt: number;
 }
+
+export const ATLAS_FONTS: Array<{ label: string; value: string }> = [
+  { label: 'Inter', value: 'Inter, sans-serif' },
+  { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { label: 'Georgia', value: 'Georgia, serif' },
+  { label: 'Times New Roman', value: '"Times New Roman", Times, serif' },
+  { label: 'Courier New', value: '"Courier New", monospace' },
+  { label: 'Verdana', value: 'Verdana, sans-serif' },
+  { label: 'Trebuchet MS', value: '"Trebuchet MS", sans-serif' },
+  { label: 'Comic Sans', value: '"Comic Sans MS", cursive, sans-serif' },
+];
 
 export interface BoardConnector {
   id: string;

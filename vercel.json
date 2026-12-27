@@ -31,7 +31,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!privacy\\.html|terms\\.html|robots\\.txt|sitemap\\.xml|manifest\\.webmanifest|atlasboard\\.png|favicon\\.ico|googlef09176216b7d6175\\.html).*)",
+      "source": "/((?!api/|privacy\\.html|terms\\.html|robots\\.txt|sitemap\\.xml|manifest\\.webmanifest|atlasboard\\.png|favicon\\.ico|googlef09176216b7d6175\\.html).*)",
       "destination": "/index.html"
     }
   ]

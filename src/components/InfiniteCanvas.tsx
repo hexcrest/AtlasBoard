@@ -9,8 +9,11 @@ import {
   ArrowRight,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Copy,
   Edit3,
+  ExternalLink,
   Focus,
   FolderOpen,
   GripVertical,
@@ -19,12 +22,14 @@ import {
   Lock,
   Maximize2,
   MessageSquare,
+  RefreshCw,
   Send,
   Trash2,
   Unlock,
   X,
 } from 'lucide-react';
 import {
+  ATLAS_FONTS,
   AlignmentGuide,
   BoardConnector,
   CARD_PALETTE,
@@ -209,6 +214,8 @@ interface InfiniteCanvasProps {
   onChangeSelectedBorderColor?: (hex: string) => void;
   onAdjustSelectedFontSize?: (delta: number) => void;
   onToggleSelectedBold?: () => void;
+  onReplaceNodeImage?: (nodeId: string) => void;
+  onRefreshLinkNode?: (nodeId: string) => void;
 }
 
 export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
@@ -288,6 +295,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onChangeSelectedBorderColor,
   onAdjustSelectedFontSize,
   onToggleSelectedBold,
+  onReplaceNodeImage,
+  onRefreshLinkNode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 1400, h: 900 });
@@ -1498,77 +1507,6 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           );
         })}
 
-        {/* Freehand Strokes (spatially culled) */}
-        {visibleStrokes.map((s) => (
-          <path
-            key={s.id}
-            d={smoothStrokePath(s.points, pan, zoom)}
-            fill="none"
-            stroke={s.colorHex}
-            strokeOpacity={s.isHighlighter ? 0.35 : 0.92}
-            strokeWidth={s.strokeWidth * zoom}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        ))}
-        {freehandLasso.length >= 2 && (
-          <path
-            d={smoothStrokePath(freehandLasso, pan, zoom)}
-            fill="rgba(40, 136, 250, 0.1)"
-            stroke="#2888FA"
-            strokeWidth={2}
-            strokeDasharray="5 5"
-          />
-        )}
-        {activeStroke.length >= 2 && (
-          <path
-            d={smoothStrokePath(activeStroke, pan, zoom)}
-            fill="none"
-            stroke={penColor}
-            strokeOpacity={toolMode === 'HIGHLIGHTER' ? 0.35 : 0.92}
-            strokeWidth={(toolMode === 'HIGHLIGHTER' ? penWidth * 3.5 : penWidth) * zoom}
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        )}
-
-        {/* Pending Connection Wire Preview */}
-        {pendingConn && (() => {
-          const sx = pendingConn.startWorld.x * zoom + pan.x;
-          const sy = pendingConn.startWorld.y * zoom + pan.y;
-          const ex = pendingConn.curWorld.x * zoom + pan.x;
-          const ey = pendingConn.curWorld.y * zoom + pan.y;
-          const targetPort: PortSide = pendingConn.snapPort ?? ({ TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' } as Record<PortSide, PortSide>)[pendingConn.fromPort];
-          const { d } = computeConnectorPath(sx, sy, pendingConn.fromPort, ex, ey, targetPort, defaultConnectorStyle, zoom);
-          return (
-            <g>
-              <path
-                d={d}
-                fill="none"
-                stroke="#2888FA"
-                strokeWidth={2.5}
-                strokeDasharray={pendingConn.snapNodeId ? undefined : '6 5'}
-                markerEnd={connectorMarkerId('ARROW', 1)}
-              />
-              {pendingConn.snapNodeId && (
-                <circle cx={ex} cy={ey} r={7} fill="rgba(40,136,250,0.2)" stroke="#2888FA" strokeWidth={2} />
-              )}
-            </g>
-          );
-        })()}
-
-        {/* Box Select Marquee */}
-        {boxRect && (
-          <rect
-            x={Math.min(boxRect.x1, boxRect.x2) * zoom + pan.x}
-            y={Math.min(boxRect.y1, boxRect.y2) * zoom + pan.y}
-            width={Math.abs(boxRect.x2 - boxRect.x1) * zoom}
-            height={Math.abs(boxRect.y2 - boxRect.y1) * zoom}
-            fill="rgba(56, 189, 248, 0.14)"
-            stroke="#38BDF8"
-            strokeWidth={2}
-          />
-        )}
       </svg>
 
       {/* Positioned Cards (spatially virtualized to viewport for zero-lag at 15+ tabs) */}
@@ -1717,6 +1655,78 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           />
         );
       })}
+
+      {/* Overlay SVG Layer ABOVE Cards/Images for Freehand Ink, Pending Connector & Marquee */}
+      <svg className="absolute inset-0 w-full h-full pointer-events-none z-25">
+        {visibleStrokes.map((s) => (
+          <path
+            key={s.id}
+            d={smoothStrokePath(s.points, pan, zoom)}
+            fill="none"
+            stroke={s.colorHex}
+            strokeOpacity={s.isHighlighter ? 0.35 : 0.92}
+            strokeWidth={s.strokeWidth * zoom}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        ))}
+        {freehandLasso.length >= 2 && (
+          <path
+            d={smoothStrokePath(freehandLasso, pan, zoom)}
+            fill="rgba(40, 136, 250, 0.1)"
+            stroke="#2888FA"
+            strokeWidth={2}
+            strokeDasharray="5 5"
+          />
+        )}
+        {activeStroke.length >= 2 && (
+          <path
+            d={smoothStrokePath(activeStroke, pan, zoom)}
+            fill="none"
+            stroke={penColor}
+            strokeOpacity={toolMode === 'HIGHLIGHTER' ? 0.35 : 0.92}
+            strokeWidth={(toolMode === 'HIGHLIGHTER' ? penWidth * 3.5 : penWidth) * zoom}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        )}
+        {pendingConn && (() => {
+          const sx = pendingConn.startWorld.x * zoom + pan.x;
+          const sy = pendingConn.startWorld.y * zoom + pan.y;
+          const ex = pendingConn.curWorld.x * zoom + pan.x;
+          const ey = pendingConn.curWorld.y * zoom + pan.y;
+          const targetPort: PortSide =
+            pendingConn.snapPort ??
+            ({ TOP: 'BOTTOM', BOTTOM: 'TOP', LEFT: 'RIGHT', RIGHT: 'LEFT' } as Record<PortSide, PortSide>)[pendingConn.fromPort];
+          const { d } = computeConnectorPath(sx, sy, pendingConn.fromPort, ex, ey, targetPort, defaultConnectorStyle, zoom);
+          return (
+            <g>
+              <path
+                d={d}
+                fill="none"
+                stroke="#2888FA"
+                strokeWidth={2.5}
+                strokeDasharray={pendingConn.snapNodeId ? undefined : '6 5'}
+                markerEnd={connectorMarkerId('ARROW', 1)}
+              />
+              {pendingConn.snapNodeId && (
+                <circle cx={ex} cy={ey} r={7} fill="rgba(40,136,250,0.2)" stroke="#2888FA" strokeWidth={2} />
+              )}
+            </g>
+          );
+        })()}
+        {boxRect && (
+          <rect
+            x={Math.min(boxRect.x1, boxRect.x2) * zoom + pan.x}
+            y={Math.min(boxRect.y1, boxRect.y2) * zoom + pan.y}
+            width={Math.abs(boxRect.x2 - boxRect.x1) * zoom}
+            height={Math.abs(boxRect.y2 - boxRect.y1) * zoom}
+            fill="rgba(56, 189, 248, 0.14)"
+            stroke="#38BDF8"
+            strokeWidth={2}
+          />
+        )}
+      </svg>
 
       {/* Cursor Chat Bubble (Lucidchart '.' Shortcut Mode) */}
       {toolMode === 'CURSOR_CHAT' && hoverWorld && (
@@ -2354,16 +2364,18 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     </ToolTooltip>
                     <ToolTooltip label="Font Family">
                       <select
+                        aria-label="Font Family"
                         value={singleSelected.fontFamily || 'Inter, sans-serif'}
                         onChange={(e) =>
                           onUpdateSingleNode?.({ ...singleSelected, fontFamily: e.target.value, updatedAt: Date.now() }, true)
                         }
                         className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
                       >
-                        <option value="Inter, sans-serif" className="text-slate-900">Inter</option>
-                        <option value="Georgia, serif" className="text-slate-900">Georgia</option>
-                        <option value="'JetBrains Mono', monospace" className="text-slate-900">Mono</option>
-                        <option value="system-ui, sans-serif" className="text-slate-900">System</option>
+                        {ATLAS_FONTS.map((f) => (
+                          <option key={f.value} value={f.value} className="text-slate-900">
+                            {f.label}
+                          </option>
+                        ))}
                       </select>
                     </ToolTooltip>
                     <ToolTooltip label="Font Size" shortcut="[ / ]">
@@ -2623,6 +2635,36 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                     </div>
                     {onAdjustSelectedFontSize && (
                       <>
+                        <ToolTooltip label="Font Family">
+                          <select
+                            aria-label="Shape Font Family"
+                            value={singleSelected.fontFamily || 'Inter, sans-serif'}
+                            onChange={(e) =>
+                              onUpdateSingleNode?.({ ...singleSelected, fontFamily: e.target.value, updatedAt: Date.now() }, true)
+                            }
+                            className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                          >
+                            {ATLAS_FONTS.map((f) => (
+                              <option key={f.value} value={f.value} className="text-slate-900">
+                                {f.label}
+                              </option>
+                            ))}
+                          </select>
+                        </ToolTooltip>
+                        <ToolTooltip label="Font Size" shortcut="[ / ]">
+                          <select
+                            aria-label="Shape Font Size"
+                            value={singleSelected.fontSize ?? 13}
+                            onChange={(e) =>
+                              onUpdateSingleNode?.({ ...singleSelected, fontSize: Number(e.target.value), updatedAt: Date.now() }, true)
+                            }
+                            className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                          >
+                            {[10, 12, 13, 14, 16, 18, 20, 24, 28, 36].map((pt) => (
+                              <option key={pt} value={pt} className="text-slate-900">{pt}pt</option>
+                            ))}
+                          </select>
+                        </ToolTooltip>
                         <ToolTooltip label="Smaller Text" shortcut="[">
                           <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                             A-
@@ -2631,6 +2673,37 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                         <ToolTooltip label="Larger Text" shortcut="]">
                           <button onClick={() => onAdjustSelectedFontSize(2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                             A+
+                          </button>
+                        </ToolTooltip>
+                        {onToggleSelectedBold && (
+                          <ToolTooltip label="Bold" shortcut="Ctrl+B">
+                            <button
+                              onClick={onToggleSelectedBold}
+                              className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 font-bold ${
+                                (singleSelected.fontWeight ?? 'bold') === 'bold' ? 'bg-slate-500/15' : ''
+                              }`}
+                            >
+                              B
+                            </button>
+                          </ToolTooltip>
+                        )}
+                        <ToolTooltip label="Text Alignment">
+                          <button
+                            onClick={() => {
+                              const order: Array<'left' | 'center' | 'right'> = ['left', 'center', 'right'];
+                              const next = order[(order.indexOf(singleSelected.textAlign || 'center') + 1) % order.length];
+                              onUpdateSingleNode?.({ ...singleSelected, textAlign: next, updatedAt: Date.now() }, true);
+                            }}
+                            className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                            aria-label="Text Alignment"
+                          >
+                            {singleSelected.textAlign === 'left' ? (
+                              <AlignLeft className="w-3.5 h-3.5" />
+                            ) : singleSelected.textAlign === 'right' ? (
+                              <AlignRight className="w-3.5 h-3.5" />
+                            ) : (
+                              <AlignCenter className="w-3.5 h-3.5" />
+                            )}
                           </button>
                         </ToolTooltip>
                       </>
@@ -2652,6 +2725,22 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                 {/* STICKY NOTE SETTINGS */}
                 {isSticky && onAdjustSelectedFontSize && (
                   <>
+                    <ToolTooltip label="Font Family">
+                      <select
+                        aria-label="Sticky Font Family"
+                        value={singleSelected.fontFamily || 'Inter, sans-serif'}
+                        onChange={(e) =>
+                          onUpdateSingleNode?.({ ...singleSelected, fontFamily: e.target.value, updatedAt: Date.now() }, true)
+                        }
+                        className="rounded border border-slate-300/60 bg-transparent px-1.5 py-0.5 text-[11px] font-medium outline-none"
+                      >
+                        {ATLAS_FONTS.map((f) => (
+                          <option key={f.value} value={f.value} className="text-slate-900">
+                            {f.label}
+                          </option>
+                        ))}
+                      </select>
+                    </ToolTooltip>
                     <ToolTooltip label="Smaller Text" shortcut="[">
                       <button onClick={() => onAdjustSelectedFontSize(-2)} className="px-1.5 py-1 rounded-lg hover:bg-slate-500/15 font-semibold">
                         A-
@@ -2868,8 +2957,187 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* NOTE / IMAGE / VOICE EDIT BUTTON */}
-                {(singleSelected.type === 'NOTE' && !isSticky) || singleSelected.type === 'IMAGE' || singleSelected.type === 'VOICE' ? (
+                {/* IMAGE SETTINGS (Lucidchart screenshot 5) */}
+                {singleSelected.type === 'IMAGE' && (
+                  <>
+                    {onReplaceNodeImage && (
+                      <ToolTooltip label="Replace Image">
+                        <button
+                          onClick={() => onReplaceNodeImage(singleSelected.id)}
+                          disabled={singleSelected.locked}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium whitespace-nowrap disabled:opacity-40"
+                        >
+                          Replace Image
+                        </button>
+                      </ToolTooltip>
+                    )}
+                    <select
+                      aria-label="Image Fit Mode"
+                      disabled={singleSelected.locked}
+                      value={singleSelected.imageFit || 'contain'}
+                      onChange={(e) =>
+                        onUpdateSingleNode?.(
+                          {
+                            ...singleSelected,
+                            imageFit: e.target.value as 'contain' | 'cover',
+                            updatedAt: Date.now(),
+                          },
+                          true,
+                        )
+                      }
+                      className={`px-1.5 py-1 rounded-lg border text-[11px] font-medium outline-none disabled:opacity-40 ${
+                        darkTheme ? 'bg-[#23252A] border-[#3F424B] text-slate-100' : 'bg-[#FAFBFC] border-[#DFE3E8] text-[#282C33]'
+                      }`}
+                    >
+                      <option value="contain">Fit to box</option>
+                      <option value="cover">Scale to fill</option>
+                    </select>
+                    <ToolTooltip label="Toggle Image Border">
+                      <button
+                        onClick={() =>
+                          onUpdateSingleNode?.(
+                            {
+                              ...singleSelected,
+                              borderStyle: singleSelected.borderStyle === 'solid' ? 'none' : 'solid',
+                              borderColorHex: singleSelected.borderColorHex || '#334155',
+                              updatedAt: Date.now(),
+                            },
+                            true,
+                          )
+                        }
+                        className={`px-2 py-1 rounded-lg hover:bg-slate-500/15 text-[11px] font-medium ${
+                          singleSelected.borderStyle === 'solid' ? 'bg-slate-500/15 text-[#2888FA]' : ''
+                        }`}
+                      >
+                        Border
+                      </button>
+                    </ToolTooltip>
+                    <ToolTooltip label={singleSelected.locked ? 'Unlock Image' : 'Lock Image'}>
+                      <button
+                        onClick={() =>
+                          onUpdateSingleNode?.({ ...singleSelected, locked: !singleSelected.locked, updatedAt: Date.now() }, true)
+                        }
+                        className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${singleSelected.locked ? 'text-[#FA7811]' : ''}`}
+                        aria-label="Lock Image"
+                      >
+                        {singleSelected.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                      </button>
+                    </ToolTooltip>
+                  </>
+                )}
+
+                {/* LINK CARD SETTINGS (Lucidchart screenshot 4) */}
+                {singleSelected.type === 'LINK' && (() => {
+                  const imgs = singleSelected.linkImages ?? [];
+                  const totalImgs = Math.max(1, imgs.length);
+                  const curIdx = Math.max(0, Math.min(totalImgs - 1, singleSelected.linkImageIndex ?? 0));
+                  const href = singleSelected.linkUrl || singleSelected.content || '';
+                  return (
+                    <>
+                      <div className="flex items-center gap-0.5 text-[11px] font-medium px-1">
+                        <button
+                          type="button"
+                          disabled={totalImgs <= 1 || singleSelected.locked}
+                          onClick={() =>
+                            onUpdateSingleNode?.(
+                              {
+                                ...singleSelected,
+                                linkImageIndex: (curIdx - 1 + totalImgs) % totalImgs,
+                                updatedAt: Date.now(),
+                              },
+                              true,
+                            )
+                          }
+                          aria-label="Previous Thumbnail"
+                          className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-35"
+                        >
+                          <ChevronLeft className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="px-1 whitespace-nowrap">
+                          {curIdx + 1} of {totalImgs}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={totalImgs <= 1 || singleSelected.locked}
+                          onClick={() =>
+                            onUpdateSingleNode?.(
+                              {
+                                ...singleSelected,
+                                linkImageIndex: (curIdx + 1) % totalImgs,
+                                updatedAt: Date.now(),
+                              },
+                              true,
+                            )
+                          }
+                          aria-label="Next Thumbnail"
+                          className="p-1 rounded hover:bg-slate-500/15 disabled:opacity-35"
+                        >
+                          <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      {onReplaceNodeImage && (
+                        <ToolTooltip label="Replace Thumbnail">
+                          <button
+                            onClick={() => onReplaceNodeImage(singleSelected.id)}
+                            disabled={singleSelected.locked}
+                            className="px-2 py-1 rounded-lg hover:bg-slate-500/15 font-medium whitespace-nowrap disabled:opacity-40"
+                          >
+                            Replace thumbnail
+                          </button>
+                        </ToolTooltip>
+                      )}
+
+                      {onRefreshLinkNode && (
+                        <ToolTooltip label="Refresh Link Preview">
+                          <button
+                            onClick={() => onRefreshLinkNode(singleSelected.id)}
+                            className="p-1.5 rounded-lg hover:bg-slate-500/15"
+                            aria-label="Refresh Link Preview"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                          </button>
+                        </ToolTooltip>
+                      )}
+
+                      {href && (
+                        <ToolTooltip label="Open Link in New Tab">
+                          <button
+                            onClick={() => window.open(href, '_blank', 'noopener,noreferrer')}
+                            className="p-1.5 rounded-lg hover:bg-slate-500/15 text-[#2888FA]"
+                            aria-label="Open Link"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                          </button>
+                        </ToolTooltip>
+                      )}
+
+                      <ToolTooltip label="Edit Link Card">
+                        <button
+                          onClick={() => onOpenEditor(singleSelected.id)}
+                          className="px-2 py-1 rounded-lg hover:bg-slate-500/15 flex items-center gap-1"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Edit
+                        </button>
+                      </ToolTooltip>
+
+                      <ToolTooltip label={singleSelected.locked ? 'Unlock Link' : 'Lock Link'}>
+                        <button
+                          onClick={() =>
+                            onUpdateSingleNode?.({ ...singleSelected, locked: !singleSelected.locked, updatedAt: Date.now() }, true)
+                          }
+                          className={`p-1.5 rounded-lg hover:bg-slate-500/15 ${singleSelected.locked ? 'text-[#FA7811]' : ''}`}
+                          aria-label="Lock Link"
+                        >
+                          {singleSelected.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                        </button>
+                      </ToolTooltip>
+                    </>
+                  );
+                })()}
+
+                {/* NOTE / VOICE EDIT BUTTON */}
+                {(singleSelected.type === 'NOTE' && !isSticky) || singleSelected.type === 'VOICE' ? (
                   <ToolTooltip label="Edit Card" shortcut="Enter">
                     <button
                       onClick={() => onOpenEditor(singleSelected.id)}
@@ -2923,8 +3191,13 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
                   </>
                 )}
 
-                {/* COLOR PICKER FOR NON-SHAPE/FRAME COLORABLE NODES (Text Color, Sticky, Note Header, Divider) */}
-                {singleSelected.type !== 'PDF' && singleSelected.type !== 'SHAPE' && singleSelected.type !== 'FRAME' && onChangeSelectedColor && (
+                {/* COLOR PICKER FOR NON-SHAPE/FRAME/IMAGE/LINK COLORABLE NODES (Text Color, Sticky, Note Header, Divider) */}
+                {singleSelected.type !== 'PDF' &&
+                  singleSelected.type !== 'SHAPE' &&
+                  singleSelected.type !== 'FRAME' &&
+                  singleSelected.type !== 'IMAGE' &&
+                  singleSelected.type !== 'LINK' &&
+                  onChangeSelectedColor && (
                   <div className="relative">
                     <ToolTooltip label="Color" shortcut="Alt+K" disabled={showSelectionColors}>
                       <button

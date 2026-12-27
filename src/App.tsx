@@ -71,6 +71,11 @@ import {
   encodeSharePayload,
 } from './utils/shareLink';
 import {
+  buildFallbackLinkPreview,
+  extractPasteUrl,
+  fetchLinkPreview,
+} from './utils/linkPreview';
+import {
   getValidDriveAccessToken,
   hasGoogleClientId,
   listDriveBoards,
@@ -321,6 +326,8 @@ export function App() {
 
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetNodeIdRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -1215,13 +1222,34 @@ export function App() {
             y: worldPos ? worldPos.y + i * 30 : undefined,
           });
         } else if (file.type.startsWith('image/')) {
+          const dims = await new Promise<{ w: number; h: number }>((resolve) => {
+            const url = URL.createObjectURL(file);
+            const img = new Image();
+            img.onload = () => {
+              URL.revokeObjectURL(url);
+              const nw = img.naturalWidth || 420;
+              const nh = img.naturalHeight || 300;
+              const maxSide = 540;
+              const scale = Math.min(1, maxSide / Math.max(nw, nh));
+              resolve({
+                w: Math.max(120, Math.round(nw * scale)),
+                h: Math.max(90, Math.round(nh * scale)),
+              });
+            };
+            img.onerror = () => {
+              URL.revokeObjectURL(url);
+              resolve({ w: 400, h: 280 });
+            };
+            img.src = url;
+          });
           await addNode({
             type: 'IMAGE',
             title: file.name || 'Image',
             content: '',
             mediaId,
-            width: 280,
-            height: 230,
+            imageFit: 'contain',
+            width: dims.w,
+            height: dims.h,
             colorHex: '#2888FA',
             x: worldPos ? worldPos.x + i * 30 : undefined,
             y: worldPos ? worldPos.y + i * 30 : undefined,
@@ -1230,6 +1258,126 @@ export function App() {
       }
     },
     [addNode]
+  );
+
+  const handlePasteUrlCard = useCallback(
+    async (rawUrl: string) => {
+      const fallback = buildFallbackLinkPreview(rawUrl);
+      const created = await addNode({
+        type: 'LINK',
+        title: fallback.title,
+        content: fallback.url,
+        linkUrl: fallback.url,
+        linkSiteName: fallback.siteName,
+        linkDescription: fallback.description,
+        linkFavicon: fallback.faviconUrl,
+        linkImages: fallback.images,
+        linkImageIndex: 0,
+        width: 230,
+        height: 270,
+        colorHex: '#94A3B8',
+      });
+      const meta = await fetchLinkPreview(rawUrl);
+      const updated: CanvasNode = {
+        ...created,
+        title: meta.title || created.title,
+        content: meta.url,
+        linkUrl: meta.url,
+        linkSiteName: meta.siteName,
+        linkDescription: meta.description,
+        linkFavicon: meta.faviconUrl,
+        linkImages: meta.images,
+        linkImageIndex: 0,
+        updatedAt: Date.now(),
+      };
+      setActiveNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setAllNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNode(updated);
+      broadcastCurrentBoard();
+    },
+    [addNode, broadcastCurrentBoard],
+  );
+
+  const handleRefreshLinkNode = useCallback(
+    async (nodeId: string) => {
+      const cur = activeNodes.find((n) => n.id === nodeId);
+      if (!cur || cur.type !== 'LINK') return;
+      const targetUrl = cur.linkUrl || cur.content;
+      if (!targetUrl) return;
+      const meta = await fetchLinkPreview(targetUrl);
+      const updated: CanvasNode = {
+        ...cur,
+        title: meta.title || cur.title,
+        linkUrl: meta.url,
+        linkSiteName: meta.siteName,
+        linkDescription: meta.description,
+        linkFavicon: meta.faviconUrl,
+        linkImages: meta.images.length > 0 ? meta.images : cur.linkImages,
+        linkImageIndex: 0,
+        updatedAt: Date.now(),
+      };
+      pushUndo();
+      const next = activeNodes.map((n) => (n.id === updated.id ? updated : n));
+      setActiveNodes(next);
+      setAllNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+      setDriveDirtyTick((t) => t + 1);
+      await dbStore.saveNode(updated);
+      broadcastCurrentBoard(next);
+      showToast('Link preview refreshed');
+    },
+    [activeNodes, broadcastCurrentBoard, pushUndo, showToast],
+  );
+
+  const handleReplaceNodeImageFile = useCallback(
+    async (nodeId: string, file: File) => {
+      const cur = activeNodes.find((n) => n.id === nodeId);
+      if (!cur) return;
+      if (cur.type === 'LINK') {
+        const dataUrl = await new Promise<string>((resolve) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.readAsDataURL(file);
+        });
+        if (!dataUrl) return;
+        const prevImages = (cur.linkImages || []).filter((u) => u !== dataUrl);
+        const updated: CanvasNode = {
+          ...cur,
+          linkImages: [dataUrl, ...prevImages],
+          linkImageIndex: 0,
+          updatedAt: Date.now(),
+        };
+        pushUndo();
+        const next = activeNodes.map((n) => (n.id === updated.id ? updated : n));
+        setActiveNodes(next);
+        setAllNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        setDriveDirtyTick((t) => t + 1);
+        await dbStore.saveNode(updated);
+        broadcastCurrentBoard(next);
+        showToast('Thumbnail replaced');
+        return;
+      }
+      if (cur.type === 'IMAGE') {
+        const mediaId = uid();
+        await dbStore.saveMedia({ id: mediaId, mimeType: file.type, name: file.name, blob: file, createdAt: Date.now() });
+        const updated: CanvasNode = {
+          ...cur,
+          title: file.name || cur.title,
+          content: '',
+          mediaId,
+          updatedAt: Date.now(),
+        };
+        pushUndo();
+        const next = activeNodes.map((n) => (n.id === updated.id ? updated : n));
+        setActiveNodes(next);
+        setAllNodes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        setDriveDirtyTick((t) => t + 1);
+        await dbStore.saveNode(updated);
+        broadcastCurrentBoard(next);
+        showToast('Image replaced');
+      }
+    },
+    [activeNodes, broadcastCurrentBoard, pushUndo, showToast],
   );
 
   const handlePasteClipboardImage = useCallback(async () => {
@@ -2494,14 +2642,33 @@ export function App() {
       setIsSpacePressed(false);
     };
     const onPaste = (e: ClipboardEvent) => {
-      if (isEditableTarget(e.target)) return;
+      if (isEditableTarget(e.target) || isReadOnly) return;
+      const files = Array.from(e.clipboardData?.files ?? []).filter((f) => f.type.startsWith('image/'));
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleFilesAdded(files);
+        return;
+      }
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (const item of Array.from(items)) {
-        if (item.type.startsWith('image/')) {
-          const f = item.getAsFile();
-          if (f) void handleFilesAdded([f]);
+      if (items) {
+        const imgFiles: File[] = [];
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith('image/')) {
+            const f = item.getAsFile();
+            if (f) imgFiles.push(f);
+          }
         }
+        if (imgFiles.length > 0) {
+          e.preventDefault();
+          void handleFilesAdded(imgFiles);
+          return;
+        }
+      }
+      const pastedText = e.clipboardData?.getData('text/plain') || '';
+      const detectedUrl = extractPasteUrl(pastedText);
+      if (detectedUrl) {
+        e.preventDefault();
+        void handlePasteUrlCard(detectedUrl);
       }
     };
 
@@ -2574,6 +2741,8 @@ export function App() {
     handleToggleTimer,
     handleStartPresentation,
     handleOpenSubBoard,
+    handleFilesAdded,
+    handlePasteUrlCard,
     toggleVoiceRecording,
     syncSingleBoardToDrive,
     createSnapshot,
@@ -2905,6 +3074,19 @@ export function App() {
         className="hidden"
         onChange={(e) => {
           if (e.target.files?.length) void handleFilesAdded(e.target.files);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={replaceImageInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const targetId = replaceTargetNodeIdRef.current;
+          const file = e.target.files?.[0];
+          if (targetId && file) void handleReplaceNodeImageFile(targetId, file);
+          replaceTargetNodeIdRef.current = null;
           e.target.value = '';
         }}
       />
@@ -4189,6 +4371,11 @@ export function App() {
             }}
             onAdjustSelectedFontSize={handleAdjustSelectedFontSize}
             onToggleSelectedBold={handleToggleSelectedBold}
+            onReplaceNodeImage={(nodeId) => {
+              replaceTargetNodeIdRef.current = nodeId;
+              replaceImageInputRef.current?.click();
+            }}
+            onRefreshLinkNode={(nodeId) => void handleRefreshLinkNode(nodeId)}
           />
 
           {toast && (
