@@ -1163,24 +1163,31 @@ const DocumentThumbnail: React.FC<{ nodes: CanvasNode[]; connectors: BoardConnec
   nodes,
   connectors,
 }) => {
-  if (nodes.length === 0) {
+  const safeNodes = nodes.filter(
+    (n) =>
+      Number.isFinite(n.x) &&
+      Number.isFinite(n.y) &&
+      Number.isFinite(n.width) &&
+      Number.isFinite(n.height),
+  );
+  if (safeNodes.length === 0) {
     return (
       <div className="w-full h-full flex items-center justify-center text-[11px] text-[#9CA3AF]">
         Empty diagram
       </div>
     );
   }
-  const rawMinX = Math.min(...nodes.map((n) => n.x)) - 20;
-  const rawMinY = Math.min(...nodes.map((n) => n.y)) - 20;
-  const rawMaxX = Math.max(...nodes.map((n) => n.x + n.width)) + 20;
-  const rawMaxY = Math.max(...nodes.map((n) => n.y + n.height)) + 20;
+  const rawMinX = Math.min(...safeNodes.map((n) => n.x)) - 20;
+  const rawMinY = Math.min(...safeNodes.map((n) => n.y)) - 20;
+  const rawMaxX = Math.max(...safeNodes.map((n) => n.x + n.width)) + 20;
+  const rawMaxY = Math.max(...safeNodes.map((n) => n.y + n.height)) + 20;
   const rawW = rawMaxX - rawMinX;
   const rawH = rawMaxY - rawMinY;
   const w = Math.max(200, rawW);
   const h = Math.max(140, rawH);
   const minX = rawMinX - (w - rawW) / 2;
   const minY = rawMinY - (h - rawH) / 2;
-  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const byId = new Map(safeNodes.map((n) => [n.id, n]));
 
   return (
     <svg className="w-full h-full" viewBox={`${minX} ${minY} ${w} ${h}`} preserveAspectRatio="xMidYMid meet">
@@ -1201,7 +1208,7 @@ const DocumentThumbnail: React.FC<{ nodes: CanvasNode[]; connectors: BoardConnec
           />
         );
       })}
-      {nodes.map((n) => (
+      {safeNodes.map((n) => (
         <rect
           key={n.id}
           x={n.x}

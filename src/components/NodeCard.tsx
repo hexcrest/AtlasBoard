@@ -305,7 +305,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         pointerTapRef.current = { x: e.clientX, y: e.clientY, wasSelected: isSelected };
         onSelect(node.id, e.shiftKey || e.ctrlKey || e.metaKey);
         if (!node.locked && !readOnly) onDragStartNode(node.id, e);
-        if (!readOnly) {
+        if (!readOnly && e.pointerType === 'touch') {
           if (longPressTimer.current) clearTimeout(longPressTimer.current);
           longPressTimer.current = window.setTimeout(() => {
             onSpotlightToggle(node.id);
