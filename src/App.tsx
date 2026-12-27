@@ -1163,13 +1163,14 @@ export function App() {
           targetY = Math.round((c.y - h / 2) / 20) * 20 + row * (Math.round((h + 40) / 20) * 20);
         }
       }
+      const cleanPartial = Object.fromEntries(
+        Object.entries(partial).filter(([, v]) => v !== undefined),
+      ) as Partial<CanvasNode>;
       const node: CanvasNode = {
         id: uid(),
         boardId: activeBoardId,
         title: 'New Node',
         content: '',
-        x: targetX,
-        y: targetY,
         width: w,
         height: h,
         colorHex: '#FA7811',
@@ -1187,7 +1188,10 @@ export function App() {
         zIndex: partial.type === 'FRAME' ? 0 : boardNodes.reduce((m, n) => Math.max(m, n.zIndex), 0) + 1,
         createdAt: now,
         updatedAt: now,
-        ...partial,
+        ...cleanPartial,
+        type: partial.type,
+        x: partial.x ?? targetX,
+        y: partial.y ?? targetY,
       };
       setActiveNodes((prev) => [...prev, node].sort((a, b) => a.zIndex - b.zIndex));
       setAllNodes((prev) => [...prev, node]);
@@ -1218,8 +1222,7 @@ export function App() {
             width: 270,
             height: 310,
             colorHex: '#FB7185',
-            x: worldPos ? worldPos.x + i * 30 : undefined,
-            y: worldPos ? worldPos.y + i * 30 : undefined,
+            ...(worldPos ? { x: worldPos.x + i * 30, y: worldPos.y + i * 30 } : {}),
           });
         } else if (file.type.startsWith('image/')) {
           const dims = await new Promise<{ w: number; h: number }>((resolve) => {
@@ -1251,8 +1254,7 @@ export function App() {
             width: dims.w,
             height: dims.h,
             colorHex: '#2888FA',
-            x: worldPos ? worldPos.x + i * 30 : undefined,
-            y: worldPos ? worldPos.y + i * 30 : undefined,
+            ...(worldPos ? { x: worldPos.x + i * 30, y: worldPos.y + i * 30 } : {}),
           });
         }
       }
@@ -3933,6 +3935,10 @@ export function App() {
                 onPasteImage={() => {
                   closeAllToolPopovers();
                   void handlePasteClipboardImage();
+                }}
+                onInsertLinkUrl={(url) => {
+                  closeAllToolPopovers();
+                  void handlePasteUrlCard(url);
                 }}
                 onEmbedPdf={() => {
                   closeAllToolPopovers();

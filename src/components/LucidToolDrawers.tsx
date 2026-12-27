@@ -18,6 +18,7 @@ import {
   Image as ImageIcon,
   Layers,
   LayoutGrid,
+  Link2,
   MessageCircleMore,
   Mic,
   Monitor,
@@ -45,6 +46,7 @@ import {
   ShapeKind,
 } from '../types';
 import { ToolTooltip } from './ToolTooltip';
+import { extractPasteUrl } from '../utils/linkPreview';
 
 /* ---------- 1. Select Flyout Menu (image5.png) ---------- */
 export const LucidSelectMenu: React.FC<{
@@ -720,12 +722,14 @@ export const LucidImageToolsDrawer: React.FC<{
   isRecordingVoice: boolean;
   onUploadImage: () => void;
   onPasteImage: () => void;
+  onInsertLinkUrl?: (url: string) => void;
   onEmbedPdf: () => void;
   onToggleVoice: () => void;
   onArmPlacement: (placement: PendingPlacement) => void;
   onClose: () => void;
-}> = ({ isRecordingVoice, onUploadImage, onPasteImage, onEmbedPdf, onToggleVoice, onArmPlacement, onClose }) => {
+}> = ({ isRecordingVoice, onUploadImage, onPasteImage, onInsertLinkUrl, onEmbedPdf, onToggleVoice, onArmPlacement, onClose }) => {
   const [query, setQuery] = useState('');
+  const [urlInput, setUrlInput] = useState('');
   const [tab, setTab] = useState<'IMAGE' | 'GIF' | 'ICON' | 'BADGE' | 'STOCK' | 'CARDS'>('IMAGE');
 
   const matches = useMemo(() => {
@@ -781,6 +785,39 @@ export const LucidImageToolsDrawer: React.FC<{
           </button>
         </ToolTooltip>
       </div>
+
+      {/* Embed URL / Link Preview Card Bar */}
+      {onInsertLinkUrl && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const parsed = extractPasteUrl(urlInput);
+            if (parsed) {
+              onInsertLinkUrl(parsed);
+              setUrlInput('');
+            }
+          }}
+          className="px-3 pb-2 flex items-center gap-1.5"
+        >
+          <div className="flex-1 relative">
+            <Link2 className="w-3.5 h-3.5 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <input
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              placeholder="Paste link (https://...)"
+              aria-label="Insert Link URL"
+              className="w-full rounded-md border border-[#CED4DB] focus:border-[#2888FA] pl-8 pr-2 py-1 text-[11px] outline-none"
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={!extractPasteUrl(urlInput)}
+            className="px-2 py-1 rounded-md bg-[#2888FA] hover:bg-[#1071E5] text-white text-[11px] font-semibold disabled:opacity-40"
+          >
+            Add
+          </button>
+        </form>
+      )}
 
       {/* Icon Tabs */}
       <div className="px-2 border-b border-[#E5E7EB] grid grid-cols-6">
