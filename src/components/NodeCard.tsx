@@ -281,7 +281,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         width: node.width,
         height: node.height,
         opacity: isDimmed ? 0.22 : 1,
-        contain: isImageNode ? 'layout style paint' : undefined,
+        contain: isImageNode ? 'layout style' : undefined,
       }}
       className={`absolute top-0 left-0 select-none group ${passThrough ? 'pointer-events-none' : 'pointer-events-auto'}`}
       onPointerDown={(e) => {
@@ -774,7 +774,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         {isImageNode && (() => {
           const imgSrc = imageUrl || (node.content?.startsWith('data:image/') ? node.content : null);
           return (
-            <div className="w-full h-full relative overflow-hidden flex items-center justify-center">
+            <div style={{ contain: 'layout style paint' }} className="w-full h-full relative overflow-hidden flex items-center justify-center">
               {imgSrc ? (
                 <img
                   src={imgSrc}

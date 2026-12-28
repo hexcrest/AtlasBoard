@@ -342,6 +342,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       liveViewRef.current = { pan: propPan, zoom: propZoom };
       setLocalPan(propPan);
       setLocalZoom(propZoom);
+      const labelEl = document.querySelector('[data-atlas-zoom-label]');
+      if (labelEl) labelEl.textContent = `${Math.round(propZoom * 100)}%`;
     }
   }, [propPan, propZoom]);
 
