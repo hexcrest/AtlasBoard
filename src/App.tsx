@@ -76,6 +76,11 @@ import {
   fetchLinkPreview,
 } from './utils/linkPreview';
 import {
+  evictCachedMediaUrl,
+  optimizeImageForCanvas,
+  seedCachedMediaBlob,
+} from './utils/mediaCache';
+import {
   getValidDriveAccessToken,
   hasGoogleClientId,
   listDriveBoards,
@@ -1205,61 +1210,153 @@ export function App() {
 
   const handleFilesAdded = useCallback(
     async (files: FileList | File[], worldPos?: { x: number; y: number }) => {
-      const list = Array.from(files);
-      for (let i = 0; i < list.length; i++) {
-        const file = list[i];
-        const mediaId = uid();
-        await dbStore.saveMedia({ id: mediaId, mimeType: file.type, name: file.name, blob: file, createdAt: Date.now() });
-        if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-          const count = await getPdfPageCountFromBlob(file).catch(() => 1);
-          await addNode({
-            type: 'PDF',
-            title: file.name,
-            content: `PDF (${count} pages)`,
-            mediaId,
-            pdfPage: 0,
-            pdfPageCount: count,
-            width: 270,
-            height: 310,
-            colorHex: '#FB7185',
-            ...(worldPos ? { x: worldPos.x + i * 30, y: worldPos.y + i * 30 } : {}),
-          });
-        } else if (file.type.startsWith('image/')) {
-          const dims = await new Promise<{ w: number; h: number }>((resolve) => {
-            const url = URL.createObjectURL(file);
-            const img = new Image();
-            img.onload = () => {
-              URL.revokeObjectURL(url);
-              const nw = img.naturalWidth || 420;
-              const nh = img.naturalHeight || 300;
-              const maxSide = 540;
-              const scale = Math.min(1, maxSide / Math.max(nw, nh));
-              resolve({
-                w: Math.max(120, Math.round(nw * scale)),
-                h: Math.max(90, Math.round(nh * scale)),
-              });
+      if (!activeBoardId) return;
+      const list = Array.from(files).filter(
+        (f) => f.type.startsWith('image/') || f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'),
+      );
+      if (list.length === 0) return;
+
+      const prepared = await Promise.all(
+        list.map(async (file) => {
+          const mediaId = uid();
+          if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+            await dbStore.saveMedia({ id: mediaId, mimeType: file.type, name: file.name, blob: file, createdAt: Date.now() });
+            const count = await getPdfPageCountFromBlob(file).catch(() => 1);
+            return {
+              kind: 'PDF' as const,
+              file,
+              mediaId,
+              width: 270,
+              height: 310,
+              pdfCount: count,
             };
-            img.onerror = () => {
-              URL.revokeObjectURL(url);
-              resolve({ w: 400, h: 280 });
-            };
-            img.src = url;
+          }
+          const opt = await optimizeImageForCanvas(file);
+          seedCachedMediaBlob(mediaId, opt.blob);
+          await dbStore.saveMedia({
+            id: mediaId,
+            mimeType: opt.mimeType,
+            name: file.name || 'image.webp',
+            blob: opt.blob,
+            createdAt: Date.now(),
           });
-          await addNode({
-            type: 'IMAGE',
-            title: file.name || 'Image',
-            content: '',
+          return {
+            kind: 'IMAGE' as const,
+            file,
             mediaId,
-            imageFit: 'contain',
-            width: dims.w,
-            height: dims.h,
-            colorHex: '#2888FA',
-            ...(worldPos ? { x: worldPos.x + i * 30, y: worldPos.y + i * 30 } : {}),
-          });
+            width: opt.width,
+            height: opt.height,
+            pdfCount: 0,
+          };
+        }),
+      );
+
+      pushUndo();
+      const now = Date.now();
+      const c = viewportCenterWorld();
+      const existing = [...boardNodes];
+      let nextZ = existing.reduce((m, n) => Math.max(m, n.zIndex), 0) + 1;
+      const createdNodes: CanvasNode[] = [];
+
+      const overlaps = (tx: number, ty: number, tw: number, th: number) =>
+        existing.some(
+          (n) =>
+            n.x < tx + tw + 20 &&
+            n.x + n.width + 20 > tx &&
+            n.y < ty + th + 20 &&
+            n.y + n.height + 20 > ty,
+        );
+
+      for (let i = 0; i < prepared.length; i++) {
+        const item = prepared[i];
+        let targetX = worldPos
+          ? worldPos.x + (i % 4) * (item.width + 24)
+          : Math.round((c.x - item.width / 2) / 20) * 20;
+        let targetY = worldPos
+          ? worldPos.y + Math.floor(i / 4) * (item.height + 24)
+          : Math.round((c.y - item.height / 2) / 20) * 20;
+
+        if (!worldPos) {
+          let step = 0;
+          const baseStartX = targetX;
+          const baseStartY = targetY;
+          while (step < 48 && overlaps(targetX, targetY, item.width, item.height)) {
+            step++;
+            const col = step % 4;
+            const row = Math.floor(step / 4);
+            targetX = baseStartX + col * (Math.round((item.width + 32) / 20) * 20);
+            targetY = baseStartY + row * (Math.round((item.height + 32) / 20) * 20);
+          }
         }
+
+        const node: CanvasNode =
+          item.kind === 'PDF'
+            ? {
+                id: uid(),
+                boardId: activeBoardId,
+                type: 'PDF',
+                title: item.file.name,
+                content: `PDF (${item.pdfCount} pages)`,
+                x: targetX,
+                y: targetY,
+                width: item.width,
+                height: item.height,
+                colorHex: '#FB7185',
+                tags: [],
+                checklist: [],
+                mediaId: item.mediaId,
+                codeLanguage: 'typescript',
+                pdfPage: 0,
+                pdfPageCount: item.pdfCount,
+                audioDurationMs: 0,
+                shapeKind: 'RECTANGLE',
+                subBoardId: null,
+                kanbanStatus: 'NONE',
+                slideOrder: null,
+                zIndex: nextZ++,
+                createdAt: now,
+                updatedAt: now,
+              }
+            : {
+                id: uid(),
+                boardId: activeBoardId,
+                type: 'IMAGE',
+                title: item.file.name || 'Image',
+                content: '',
+                imageFit: 'contain',
+                x: targetX,
+                y: targetY,
+                width: item.width,
+                height: item.height,
+                colorHex: '#2888FA',
+                tags: [],
+                checklist: [],
+                mediaId: item.mediaId,
+                codeLanguage: 'typescript',
+                pdfPage: 0,
+                pdfPageCount: 0,
+                audioDurationMs: 0,
+                shapeKind: 'RECTANGLE',
+                subBoardId: null,
+                kanbanStatus: 'NONE',
+                slideOrder: null,
+                zIndex: nextZ++,
+                createdAt: now,
+                updatedAt: now,
+              };
+        existing.push(node);
+        createdNodes.push(node);
+      }
+
+      if (createdNodes.length > 0) {
+        setActiveNodes((prev) => [...prev, ...createdNodes].sort((a, b) => a.zIndex - b.zIndex));
+        setAllNodes((prev) => [...prev, ...createdNodes]);
+        setSelectedNodeIds(new Set(createdNodes.map((n) => n.id)));
+        setDriveDirtyTick((t) => t + 1);
+        await dbStore.saveNodesBatch(createdNodes);
       }
     },
-    [addNode]
+    [activeBoardId, boardNodes, pushUndo, viewportCenterWorld],
   );
 
   const handlePasteUrlCard = useCallback(
@@ -1360,8 +1457,17 @@ export function App() {
         return;
       }
       if (cur.type === 'IMAGE') {
+        if (cur.mediaId) evictCachedMediaUrl(cur.mediaId);
         const mediaId = uid();
-        await dbStore.saveMedia({ id: mediaId, mimeType: file.type, name: file.name, blob: file, createdAt: Date.now() });
+        const opt = await optimizeImageForCanvas(file);
+        seedCachedMediaBlob(mediaId, opt.blob);
+        await dbStore.saveMedia({
+          id: mediaId,
+          mimeType: opt.mimeType,
+          name: file.name || 'image.webp',
+          blob: opt.blob,
+          createdAt: Date.now(),
+        });
         const updated: CanvasNode = {
           ...cur,
           title: file.name || cur.title,
@@ -4539,6 +4645,7 @@ export function App() {
             <ToolTooltip label="Reset Zoom (100%)" shortcut="0">
               <button
                 onClick={handleResetZoom}
+                data-atlas-zoom-label
                 className="px-1.5 py-0.5 rounded hover:bg-slate-500/15 font-semibold"
               >
                 {Math.round(zoom * 100)}%

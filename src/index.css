@@ -31,3 +31,11 @@ html, body, #root {
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(148, 163, 184, 0.6);
 }
+
+.atlas-low-zoom .atlas-port {
+  display: none;
+}
+
+.atlas-low-zoom .atlas-detail-chrome {
+  display: none;
+}

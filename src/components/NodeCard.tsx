@@ -19,6 +19,7 @@ import {
   Square,
 } from 'lucide-react';
 import { dbStore } from '../storage/indexedDb';
+import { getCachedMediaUrl, getCachedMediaUrlSync } from '../utils/mediaCache';
 import { renderPdfPageToDataUrl } from '../utils/pdfHelper';
 import { highlightCode } from '../utils/syntaxHighlight';
 import { CanvasNode, PortSide } from '../types';
@@ -41,8 +42,7 @@ const isDarkHex = (hex?: string): boolean => {
 
 interface NodeCardProps {
   node: CanvasNode;
-  zoom: number;
-  pan: { x: number; y: number };
+  getZoom: () => number;
   darkTheme: boolean;
   isSelected: boolean;
   isDimmed: boolean;
@@ -72,8 +72,7 @@ interface NodeCardProps {
 
 const NodeCardInner: React.FC<NodeCardProps> = ({
   node,
-  zoom,
-  pan,
+  getZoom,
   darkTheme,
   isSelected,
   isDimmed,
@@ -100,7 +99,9 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   onSpotlightToggle,
   onCopyText,
 }) => {
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(() =>
+    node.type === 'IMAGE' && node.mediaId ? getCachedMediaUrlSync(node.mediaId) : null,
+  );
   const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
@@ -155,14 +156,24 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       return;
     }
 
+    if (node.type === 'IMAGE') {
+      const syncUrl = getCachedMediaUrlSync(node.mediaId);
+      if (syncUrl) {
+        setImageUrl(syncUrl);
+        return;
+      }
+      void getCachedMediaUrl(node.mediaId).then((u) => {
+        if (!cancelled) setImageUrl(u);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     (async () => {
       const rec = await dbStore.getMedia(node.mediaId!);
       if (!rec || cancelled) return;
-      if (node.type === 'IMAGE') {
-        const u = URL.createObjectURL(rec.blob);
-        revokedUrl = u;
-        setImageUrl(u);
-      } else if (node.type === 'VOICE') {
+      if (node.type === 'VOICE') {
         const u = URL.createObjectURL(rec.blob);
         revokedUrl = u;
         setAudioUrl(u);
@@ -196,12 +207,6 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         .catch(() => setIsPlayingAudio(false));
     }
   };
-
-  const screenX = node.x * zoom + pan.x;
-  const screenY = node.y * zoom + pan.y;
-  const w = node.width * zoom;
-  const h = node.height * zoom;
-  const uiScale = Math.min(1.45, Math.max(0.45, zoom));
 
   const isSticky = node.type === 'NOTE' && !!node.stickyFillHex;
   const isTextNode = node.type === 'TEXT';
@@ -272,13 +277,13 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   return (
     <div
       style={{
-        transform: `translate3d(${screenX}px, ${screenY}px, 0)${node.rotation ? ` rotate(${node.rotation}deg)` : ''}`,
-        width: w,
-        height: h,
+        transform: `translate3d(${node.x}px, ${node.y}px, 0)${node.rotation ? ` rotate(${node.rotation}deg)` : ''}`,
+        width: node.width,
+        height: node.height,
         opacity: isDimmed ? 0.22 : 1,
-        willChange: 'transform',
+        contain: isImageNode ? 'layout style paint' : undefined,
       }}
-      className={`absolute top-0 left-0 select-none group ${passThrough ? 'pointer-events-none' : ''}`}
+      className={`absolute top-0 left-0 select-none group ${passThrough ? 'pointer-events-none' : 'pointer-events-auto'}`}
       onPointerDown={(e) => {
         if (e.button === 2) {
           // Allow right-click drag anywhere over cards/frames to bubble up and move the board
@@ -291,8 +296,9 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
-          const wx = node.x + node.width / 2 + (e.clientX - cx) / Math.max(0.05, zoom);
-          const wy = node.y + node.height / 2 + (e.clientY - cy) / Math.max(0.05, zoom);
+          const curZoom = Math.max(0.05, getZoom());
+          const wx = node.x + node.width / 2 + (e.clientX - cx) / curZoom;
+          const wy = node.y + node.height / 2 + (e.clientY - cy) / curZoom;
           const ports: PortSide[] = ['TOP', 'RIGHT', 'BOTTOM', 'LEFT'];
           const nearest = ports.reduce((best, p) => {
             const bp = portWorldPosition(node, best);
@@ -392,6 +398,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 : darkTheme
                   ? '#334155'
                   : '#475569',
+            transform: 'scale(var(--inv-zoom, 1))',
+            transformOrigin: 'bottom left',
           }}
           className="absolute -top-6 left-0 px-2.5 py-0.5 rounded-t text-white text-[12px] font-medium shadow-xs cursor-grab active:cursor-grabbing flex items-center gap-1.5 z-20"
         >
@@ -470,14 +478,14 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             : isCircle
               ? '9999px'
               : isSticky
-                ? `${3 * uiScale}px`
+                ? '3px'
                 : isImageNode
                   ? '2px'
                   : isLinkNode
                     ? '6px'
                     : isFrameNode
                       ? '4px'
-                      : `${8 * uiScale}px`,
+                      : '8px',
         }}
         className={`w-full h-full flex flex-col ${
           isCustomVectorShape || isTextNode
@@ -489,7 +497,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 : isFrameNode || isLinkNode
                   ? 'overflow-hidden border shadow-xs'
                   : 'overflow-hidden border shadow-md'
-        } transition-opacity relative`}
+        } relative`}
       >
         {isCustomVectorShape && (() => {
           const vw = Math.max(20, node.width);
@@ -720,8 +728,8 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
           <div
             style={{
               backgroundColor: node.colorHex,
-              padding: `${4 * uiScale}px ${8 * uiScale}px`,
-              fontSize: `${12 * uiScale}px`,
+              padding: '4px 8px',
+              fontSize: '12px',
             }}
             className="flex items-center gap-1.5 text-slate-950 font-bold shrink-0 cursor-grab active:cursor-grabbing"
           >
@@ -731,8 +739,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               </span>
             )}
             <span className="truncate flex-1">{node.title || node.type}</span>
-            {zoom > 0.35 && (
-              <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1 shrink-0 atlas-detail-chrome">
                 {backlinksCount > 0 && <span className="text-[10px]">🔗{backlinksCount}</span>}
                 {node.type === 'FRAME' ? (
                   <button
@@ -760,7 +767,6 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   </button>
                 )}
               </div>
-            )}
           </div>
         )}
 
@@ -773,6 +779,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 <img
                   src={imgSrc}
                   alt={node.title || 'Image'}
+                  decoding="async"
                   style={{ objectFit: node.imageFit === 'cover' ? 'cover' : 'contain' }}
                   className="w-full h-full pointer-events-none select-none block"
                   draggable={false}
@@ -800,6 +807,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   <img
                     src={previewSrc}
                     alt={node.title || 'Link preview'}
+                    decoding="async"
                     className="w-full h-full object-cover pointer-events-none select-none"
                     draggable={false}
                     onError={(e) => {
@@ -828,7 +836,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 )}
               </div>
               <div
-                style={{ padding: `${8 * uiScale}px ${10 * uiScale}px` }}
+                style={{ padding: '8px 10px' }}
                 className="flex-1 min-h-0 flex flex-col justify-between gap-1 text-left overflow-hidden"
               >
                 <div className="flex items-start gap-2 min-w-0">
@@ -836,6 +844,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                     <img
                       src={favSrc}
                       alt=""
+                      decoding="async"
                       className="w-4 h-4 rounded-xs shrink-0 mt-0.5 pointer-events-none"
                       draggable={false}
                     />
@@ -844,13 +853,13 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   )}
                   <div className="min-w-0 flex-1">
                     <div
-                      style={{ fontSize: `${Math.max(10, 12.5 * uiScale)}px` }}
+                      style={{ fontSize: '12.5px' }}
                       className={`font-bold leading-snug line-clamp-3 break-words ${textPrimary}`}
                     >
                       {node.title || node.linkSiteName || href}
                     </div>
                     <div
-                      style={{ fontSize: `${Math.max(9, 11 * uiScale)}px` }}
+                      style={{ fontSize: '11px' }}
                       className={`truncate mt-0.5 ${textSecondary}`}
                     >
                       {node.linkSiteName || href}
@@ -859,7 +868,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 </div>
                 {node.linkDescription && (
                   <p
-                    style={{ fontSize: `${Math.max(8.5, 10 * uiScale)}px` }}
+                    style={{ fontSize: '10px' }}
                     className={`truncate ${textSecondary}`}
                   >
                     {node.linkDescription}
@@ -871,15 +880,15 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
         })()}
 
         {/* Body */}
-        {zoom >= 0.22 && !isImageNode && !isLinkNode && (
+        {!isImageNode && !isLinkNode && (
           <div
-            style={{ padding: `${8 * uiScale}px`, fontSize: `${11.5 * uiScale}px` }}
+            style={{ padding: '8px', fontSize: '11.5px' }}
             className={`flex-1 min-h-0 flex flex-col overflow-hidden ${textPrimary}`}
           >
             {node.type === 'TEXT' && (
               <div
                 style={{
-                  fontSize: `${(node.fontSize ?? 14) * uiScale}px`,
+                  fontSize: `${node.fontSize ?? 14}px`,
                   fontWeight: node.fontWeight ?? 'normal',
                   fontFamily: node.fontFamily || 'Inter, sans-serif',
                   textAlign: node.textAlign || 'left',
@@ -932,7 +941,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             {node.type === 'NOTE' && isSticky && (
               <div
                 style={{
-                  fontSize: `${(node.fontSize ?? 14) * uiScale}px`,
+                  fontSize: `${node.fontSize ?? 14}px`,
                   fontWeight: node.fontWeight ?? 'normal',
                   fontFamily: node.fontFamily || 'Inter, sans-serif',
                   textAlign: node.textAlign || 'center',
@@ -1234,7 +1243,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             {node.type === 'SHAPE' && (
               <div
                 style={{
-                  fontSize: `${(node.fontSize ?? 13) * uiScale}px`,
+                  fontSize: `${node.fontSize ?? 13}px`,
                   fontWeight: node.fontWeight ?? 'bold',
                   fontFamily: node.fontFamily || 'Inter, sans-serif',
                   textAlign: node.textAlign || 'center',
@@ -1374,6 +1383,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
             e.stopPropagation();
             if (votingActive && onVoteNode) onVoteNode(node.id);
           }}
+          style={{ transform: 'scale(var(--inv-zoom, 1))', transformOrigin: 'top right' }}
           className={`absolute -top-3 right-5 px-2 py-0.5 rounded-full text-[11px] font-bold shadow-md border flex items-center gap-1 z-30 transition-transform ${
             votingActive ? 'hover:scale-110 cursor-pointer' : 'cursor-default'
           } ${
@@ -1397,6 +1407,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               e.stopPropagation();
               onResizeStartNode(node.id, 'SE', e);
             }}
+            style={{ transform: 'scale(var(--inv-zoom, 1))' }}
             className="absolute -bottom-1.5 -right-1.5 w-3 h-3 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nwse-resize shadow-xs z-20"
             title="Drag to resize"
           />
@@ -1406,6 +1417,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               e.stopPropagation();
               onResizeStartNode(node.id, 'NW', e);
             }}
+            style={{ transform: 'scale(var(--inv-zoom, 1))' }}
             className="absolute -top-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nwse-resize shadow-xs z-20"
             title="Drag to resize"
           />
@@ -1415,6 +1427,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               e.stopPropagation();
               onResizeStartNode(node.id, 'NE', e);
             }}
+            style={{ transform: 'scale(var(--inv-zoom, 1))' }}
             className="absolute -top-1.5 -right-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nesw-resize shadow-xs z-20"
             title="Drag to resize"
           />
@@ -1424,6 +1437,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
               e.stopPropagation();
               onResizeStartNode(node.id, 'SW', e);
             }}
+            style={{ transform: 'scale(var(--inv-zoom, 1))' }}
             className="absolute -bottom-1.5 -left-1.5 w-2.5 h-2.5 rounded-[2px] bg-white border-[1.5px] border-[#2888FA] cursor-nesw-resize shadow-xs z-20"
             title="Drag to resize"
           />
@@ -1434,6 +1448,7 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                 e.stopPropagation();
                 onRotateStartNode(node.id, e);
               }}
+              style={{ transform: 'scale(var(--inv-zoom, 1))' }}
               className="absolute -top-6 -left-6 w-4 h-4 rounded-full bg-white/95 hover:bg-[#EFF6FF] text-[#2888FA] flex items-center justify-center cursor-grab shadow-xs z-20"
               title="Drag to rotate"
               aria-label="Drag to rotate"
@@ -1445,18 +1460,22 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
       )}
 
       {/* Edge Ports (visible on selection, hover, or during active connection; unobstructed above toolbar) */}
-      {zoom >= 0.35 && !presentationActive && !isDivider && !readOnly && (
+      {!presentationActive && !isDivider && !readOnly && (
         <>
           {(['TOP', 'RIGHT', 'BOTTOM', 'LEFT'] as PortSide[]).map((port) => {
             const isSnapHit = snapPort === port;
             const posClass =
               port === 'TOP'
-                ? '-top-4 left-1/2 -translate-x-1/2'
+                ? '-top-4 left-1/2'
                 : port === 'RIGHT'
-                  ? '-right-4 top-1/2 -translate-y-1/2'
+                  ? '-right-4 top-1/2'
                   : port === 'BOTTOM'
-                    ? '-bottom-4 left-1/2 -translate-x-1/2'
-                    : '-left-4 top-1/2 -translate-y-1/2';
+                    ? '-bottom-4 left-1/2'
+                    : '-left-4 top-1/2';
+            const portTransform =
+              port === 'TOP' || port === 'BOTTOM'
+                ? 'translateX(-50%) scale(var(--inv-zoom, 1))'
+                : 'translateY(-50%) scale(var(--inv-zoom, 1))';
             const visClass =
               isSnapHit || isSelected || connectToolActive
                 ? 'opacity-100'
@@ -1469,12 +1488,13 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
                   e.stopPropagation();
                   onStartConnect(node.id, port, portWorldPosition(node, port), e);
                 }}
+                style={{ transform: portTransform }}
                 title={`Drag from ${port.toLowerCase()} port to connect`}
-                className={`absolute ${posClass} ${visClass} w-3.5 h-3.5 rounded-full ${
+                className={`atlas-port absolute ${posClass} ${visClass} w-3.5 h-3.5 rounded-full ${
                   isSnapHit
-                    ? 'bg-[#2888FA] scale-125 ring-4 ring-[#2888FA]/30'
-                    : 'bg-[#BFDBFE] hover:bg-[#2888FA] hover:scale-125'
-                } border-[1.5px] border-[#2888FA] cursor-crosshair shadow-xs z-20 transition-all before:content-[''] before:absolute before:-inset-1.5`}
+                    ? 'bg-[#2888FA] ring-4 ring-[#2888FA]/30'
+                    : 'bg-[#BFDBFE] hover:bg-[#2888FA]'
+                } border-[1.5px] border-[#2888FA] cursor-crosshair shadow-xs z-20 before:content-[''] before:absolute before:-inset-1.5`}
               />
             );
           })}
@@ -1484,4 +1504,19 @@ const NodeCardInner: React.FC<NodeCardProps> = ({
   );
 };
 
-export const NodeCard = memo(NodeCardInner);
+export const NodeCard = memo(NodeCardInner, (prev, next) => {
+  return (
+    prev.node === next.node &&
+    prev.darkTheme === next.darkTheme &&
+    prev.isSelected === next.isSelected &&
+    prev.isDimmed === next.isDimmed &&
+    prev.backlinksCount === next.backlinksCount &&
+    prev.presentationActive === next.presentationActive &&
+    prev.votingActive === next.votingActive &&
+    prev.passThrough === next.passThrough &&
+    prev.readOnly === next.readOnly &&
+    prev.connectToolActive === next.connectToolActive &&
+    prev.snapPort === next.snapPort &&
+    prev.autoEditNodeId === next.autoEditNodeId
+  );
+});
