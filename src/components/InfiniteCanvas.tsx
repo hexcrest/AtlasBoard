@@ -65,6 +65,37 @@ import {
 import { NodeCard, ResizeCorner } from './NodeCard';
 import { ToolTooltip } from './ToolTooltip';
 
+function computeGridBackgroundStyle(
+  pan: { x: number; y: number },
+  zoom: number,
+  gridStyle: GridStyle,
+  darkTheme: boolean,
+) {
+  let spacing = 20;
+  while (spacing * zoom < 14) spacing *= 2;
+  while (spacing * zoom > 64) spacing /= 2;
+  const minorStep = spacing * zoom;
+  const majorStep = minorStep * 5;
+  const dotColor = darkTheme ? '#343740' : '#CBD5E1';
+  const minorLineColor = darkTheme ? 'rgba(255,255,255,0.04)' : '#F1F5F9';
+  const majorLineColor = darkTheme ? 'rgba(255,255,255,0.085)' : '#E2E8F0';
+  const backgroundImage =
+    gridStyle === 'NONE'
+      ? 'none'
+      : gridStyle === 'DOT'
+        ? `radial-gradient(${dotColor} 1.3px, transparent 1.3px)`
+        : `linear-gradient(to right, ${majorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${majorLineColor} 1px, transparent 1px), linear-gradient(to right, ${minorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${minorLineColor} 1px, transparent 1px)`;
+  const backgroundSize =
+    gridStyle === 'DOT'
+      ? `${minorStep * 2}px ${minorStep * 2}px`
+      : `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`;
+  const backgroundPosition =
+    gridStyle === 'DOT'
+      ? `${pan.x}px ${pan.y}px`
+      : `${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px`;
+  return { backgroundImage, backgroundSize, backgroundPosition };
+}
+
 const SWAP_SHAPES_16: Array<{ kind: ShapeKind; glyph: string; label: string }> = [
   { kind: 'RECTANGLE', glyph: '▭', label: 'Rectangle' },
   { kind: 'CIRCLE', glyph: '○', label: 'Circle' },
@@ -299,6 +330,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   onRefreshLinkNode,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const worldLayerRef = useRef<HTMLDivElement | null>(null);
+  const svgUnderLayerRef = useRef<SVGSVGElement | null>(null);
+  const svgOverLayerRef = useRef<SVGSVGElement | null>(null);
+  const zoomBadgeRef = useRef<HTMLElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ w: 1400, h: 900 });
   const [showSelectionColors, setShowSelectionColors] = useState(false);
   const [showFillColorMenu, setShowFillColorMenu] = useState(false);
@@ -312,6 +347,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [cursorChatText, setCursorChatText] = useState('');
   const [freehandLasso, setFreehandLasso] = useState<StrokePoint[]>([]);
   const [guides, setGuides] = useState<AlignmentGuide[]>([]);
+  const prevGuidesKeyRef = useRef<string>('');
   const [boxRect, setBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [drawBoxRect, setDrawBoxRect] = useState<{ x1: number; y1: number; x2: number; y2: number } | null>(null);
   const [activeStroke, setActiveStroke] = useState<StrokePoint[]>([]);
@@ -322,30 +358,76 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const [replyText, setReplyText] = useState('');
   const [editingConnLabel, setEditingConnLabel] = useState<string | null>(null);
   const [connLabelDraft, setConnLabelDraft] = useState('');
+  const [draggingNodes, setDraggingNodes] = useState<CanvasNode[] | null>(null);
+  const renderNodes = draggingNodes ?? nodes;
   const lastCursorSentRef = useRef(0);
   const rafMoveRef = useRef<number | null>(null);
+  const domViewRafRef = useRef<number | null>(null);
+  const localViewSyncTimerRef = useRef<number | null>(null);
   const wheelCommitTimerRef = useRef<number | null>(null);
-  const liveNodesRef = useRef<CanvasNode[]>(nodes);
-  liveNodesRef.current = nodes;
+  const liveNodesRef = useRef<CanvasNode[]>(renderNodes);
+  liveNodesRef.current = renderNodes;
   const [pan, setLocalPan] = useState(propPan);
   const [zoom, setLocalZoom] = useState(propZoom);
+  const renderedViewRef = useRef({ pan, zoom });
+  renderedViewRef.current = { pan, zoom };
   const lastSyncedViewRef = useRef({ pan: propPan, zoom: propZoom });
   const appSyncTimerRef = useRef<number | null>(null);
   const liveViewRef = useRef({ pan: propPan, zoom: propZoom });
-  liveViewRef.current = { pan, zoom };
   const getLiveZoom = useCallback(() => liveViewRef.current.zoom, []);
+
+  const writeDomViewTransforms = useCallback(
+    (nextPan: { x: number; y: number }, nextZoom: number) => {
+      const worldEl = worldLayerRef.current;
+      if (worldEl) {
+        worldEl.style.transform = `translate3d(${nextPan.x}px, ${nextPan.y}px, 0) scale(${nextZoom})`;
+        worldEl.style.setProperty('--inv-zoom', `${1 / Math.max(0.05, nextZoom)}`);
+        worldEl.classList.toggle('atlas-low-zoom', nextZoom < 0.35);
+      }
+      const rv = renderedViewRef.current;
+      const relScale = nextZoom / Math.max(0.05, rv.zoom);
+      const relTx = nextPan.x - rv.pan.x * relScale;
+      const relTy = nextPan.y - rv.pan.y * relScale;
+      const svgTransform =
+        relScale === 1 && relTx === 0 && relTy === 0
+          ? ''
+          : `translate3d(${relTx}px, ${relTy}px, 0) scale(${relScale})`;
+      if (svgUnderLayerRef.current) svgUnderLayerRef.current.style.transform = svgTransform;
+      if (svgOverLayerRef.current) svgOverLayerRef.current.style.transform = svgTransform;
+
+      const cEl = containerRef.current;
+      if (cEl) {
+        const g = computeGridBackgroundStyle(nextPan, nextZoom, gridStyle, darkTheme);
+        cEl.style.backgroundImage = g.backgroundImage;
+        cEl.style.backgroundSize = g.backgroundSize;
+        cEl.style.backgroundPosition = g.backgroundPosition;
+      }
+
+      if (!zoomBadgeRef.current || !zoomBadgeRef.current.isConnected) {
+        zoomBadgeRef.current = document.querySelector('[data-atlas-zoom-label]');
+      }
+      if (zoomBadgeRef.current) {
+        zoomBadgeRef.current.textContent = `${Math.round(nextZoom * 100)}%`;
+      }
+    },
+    [gridStyle, darkTheme],
+  );
 
   useEffect(() => {
     const s = lastSyncedViewRef.current;
     if (propPan.x !== s.pan.x || propPan.y !== s.pan.y || propZoom !== s.zoom) {
       lastSyncedViewRef.current = { pan: propPan, zoom: propZoom };
       liveViewRef.current = { pan: propPan, zoom: propZoom };
+      renderedViewRef.current = { pan: propPan, zoom: propZoom };
       setLocalPan(propPan);
       setLocalZoom(propZoom);
-      const labelEl = document.querySelector('[data-atlas-zoom-label]');
-      if (labelEl) labelEl.textContent = `${Math.round(propZoom * 100)}%`;
+      writeDomViewTransforms(propPan, propZoom);
     }
-  }, [propPan, propZoom]);
+  }, [propPan, propZoom, writeDomViewTransforms]);
+
+  useEffect(() => {
+    writeDomViewTransforms(liveViewRef.current.pan, liveViewRef.current.zoom);
+  }, [pan, zoom, writeDomViewTransforms]);
 
   const flushViewToApp = useCallback(
     (nextPan: { x: number; y: number }, nextZoom: number, immediate = false) => {
@@ -369,13 +451,40 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   const applyLiveView = useCallback(
     (nextPan: { x: number; y: number }, nextZoom: number, immediate = false) => {
       liveViewRef.current = { pan: nextPan, zoom: nextZoom };
-      setLocalPan(nextPan);
-      setLocalZoom(nextZoom);
-      const labelEl = document.querySelector('[data-atlas-zoom-label]');
-      if (labelEl) labelEl.textContent = `${Math.round(nextZoom * 100)}%`;
+      if (domViewRafRef.current === null) {
+        domViewRafRef.current = requestAnimationFrame(() => {
+          domViewRafRef.current = null;
+          writeDomViewTransforms(liveViewRef.current.pan, liveViewRef.current.zoom);
+        });
+      }
+      const rv = renderedViewRef.current;
+      const crossedTileOrScale =
+        Math.abs(nextPan.x - rv.pan.x) > 260 ||
+        Math.abs(nextPan.y - rv.pan.y) > 260 ||
+        Math.abs(nextZoom / Math.max(0.05, rv.zoom) - 1) > 0.25;
+
+      if (immediate || crossedTileOrScale) {
+        if (localViewSyncTimerRef.current !== null) {
+          clearTimeout(localViewSyncTimerRef.current);
+          localViewSyncTimerRef.current = null;
+        }
+        renderedViewRef.current = { pan: nextPan, zoom: nextZoom };
+        setLocalPan(nextPan);
+        setLocalZoom(nextZoom);
+        writeDomViewTransforms(nextPan, nextZoom);
+      } else {
+        if (localViewSyncTimerRef.current !== null) clearTimeout(localViewSyncTimerRef.current);
+        localViewSyncTimerRef.current = window.setTimeout(() => {
+          localViewSyncTimerRef.current = null;
+          const lv = liveViewRef.current;
+          renderedViewRef.current = { pan: lv.pan, zoom: lv.zoom };
+          setLocalPan(lv.pan);
+          setLocalZoom(lv.zoom);
+        }, 75);
+      }
       flushViewToApp(nextPan, nextZoom, immediate);
     },
-    [flushViewToApp],
+    [flushViewToApp, writeDomViewTransforms],
   );
 
   const wheelViewRef = useRef({
@@ -527,7 +636,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     const rect = containerRef.current?.getBoundingClientRect();
     const lx = sx - (rect?.left ?? 0);
     const ly = sy - (rect?.top ?? 0);
-    return { x: (lx - pan.x) / zoom, y: (ly - pan.y) / zoom };
+    const lv = liveViewRef.current;
+    return { x: (lx - lv.pan.x) / lv.zoom, y: (ly - lv.pan.y) / lv.zoom };
   };
 
   const snapVal = (v: number) => (snapToGrid ? Math.round(v / 20) * 20 : v);
@@ -542,7 +652,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     return set;
   }, [spotlightNodeId, connectors]);
 
-  const nodesMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const nodesMap = useMemo(() => new Map(renderNodes.map((n) => [n.id, n])), [renderNodes]);
 
   const backlinksCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -554,7 +664,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   }, [nodeLinks]);
 
   const stableRefs = useRef({
-    nodes,
+    nodes: renderNodes,
     nodesMap,
     selectedNodeIds,
     toolMode,
@@ -568,12 +678,12 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     onCommitNodes,
   });
   stableRefs.current = {
-    nodes,
+    nodes: renderNodes,
     nodesMap,
     selectedNodeIds,
     toolMode,
-    pan,
-    zoom,
+    pan: liveViewRef.current.pan,
+    zoom: liveViewRef.current.zoom,
     onCanvasInteract,
     onSelectConnector,
     onPaintFormatTarget,
@@ -585,6 +695,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
   useEffect(() => {
     return () => {
       if (appSyncTimerRef.current !== null) clearTimeout(appSyncTimerRef.current);
+      if (localViewSyncTimerRef.current !== null) clearTimeout(localViewSyncTimerRef.current);
+      if (domViewRafRef.current !== null) cancelAnimationFrame(domViewRafRef.current);
     };
   }, []);
 
@@ -722,7 +834,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
   const visibleNodes = useMemo(
     () =>
-      nodes.filter(
+      renderNodes.filter(
         (n) =>
           selectedNodeIds.has(n.id) ||
           spotlightNodeId === n.id ||
@@ -731,7 +843,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
             n.y + n.height >= viewBounds.minY &&
             n.y <= viewBounds.maxY),
       ),
-    [nodes, selectedNodeIds, spotlightNodeId, viewBounds],
+    [renderNodes, selectedNodeIds, spotlightNodeId, viewBounds],
   );
 
   const visibleConnectors = useMemo(
@@ -1052,18 +1164,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         }
         const axis = Math.abs(dxWorld) >= Math.abs(dyWorld) ? 'X' : 'Y';
         const anchor = st.expandStartWorld;
-        onMoveNodes((prev) => {
-          const next = prev.map((n) => {
-            if (n.locked) return n;
-            const orig = st.nodeOrigins!.get(n.id);
-            if (!orig) return n;
-            if (axis === 'X' && orig.x >= anchor.x) return { ...n, x: orig.x + dxWorld };
-            if (axis === 'Y' && orig.y >= anchor.y) return { ...n, y: orig.y + dyWorld };
-            return { ...n, x: orig.x, y: orig.y };
-          });
-          liveNodesRef.current = next;
-          return next;
+        onMoveNodes; // App re-render bypassed during live expand drag
+        const next = (liveNodesRef.current.length ? liveNodesRef.current : nodes).map((n) => {
+          if (n.locked) return n;
+          const orig = st.nodeOrigins!.get(n.id);
+          if (!orig) return n;
+          if (axis === 'X' && orig.x >= anchor.x) return { ...n, x: orig.x + dxWorld };
+          if (axis === 'Y' && orig.y >= anchor.y) return { ...n, y: orig.y + dyWorld };
+          return { ...n, x: orig.x, y: orig.y };
         });
+        liveNodesRef.current = next;
+        setDraggingNodes(next);
         return;
       }
 
@@ -1177,17 +1288,20 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           }
         }
         snappedAxisRef.current = { x: snappedX, y: snappedY };
-        setGuides(nextGuides);
+        const gKey = nextGuides.map((g) => `${g.isVertical ? 1 : 0}:${g.position}`).join('|');
+        if (gKey !== prevGuidesKeyRef.current) {
+          prevGuidesKeyRef.current = gKey;
+          setGuides(nextGuides);
+        }
 
-        onMoveNodes((prev) => {
-          const next = prev.map((n) => {
-            if (n.locked) return n;
-            const orig = st.nodeOrigins!.get(n.id);
-            return orig ? { ...n, x: orig.x + adjDx, y: orig.y + adjDy } : n;
-          });
-          liveNodesRef.current = next;
-          return next;
+        const base = liveNodesRef.current;
+        const next = base.map((n) => {
+          if (n.locked) return n;
+          const orig = st.nodeOrigins!.get(n.id);
+          return orig ? { ...n, x: orig.x + adjDx, y: orig.y + adjDy } : n;
         });
+        liveNodesRef.current = next;
+        setDraggingNodes(next);
         return;
       }
 
@@ -1211,30 +1325,29 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         const sx = corner === 'NE' || corner === 'SE' ? 1 : -1;
         const sy = corner === 'SW' || corner === 'SE' ? 1 : -1;
 
-        onMoveNodes((prev) => {
-          const next = prev.map((n) => {
-            if (n.id !== st.targetNodeId || n.locked) return n;
-            const minW = n.type === 'DIVIDER' ? 40 : 100;
-            const minH = n.type === 'DIVIDER' ? 24 : 44;
-            const newW = Math.max(minW, orig.w + sx * localDx);
-            const newH = Math.max(minH, orig.h + sy * localDy);
-            const dw = newW - orig.w;
-            const dh = newH - orig.h;
-            const dcx = sx * (dw / 2) * ux + sy * (dh / 2) * vx;
-            const dcy = sx * (dw / 2) * uy + sy * (dh / 2) * vy;
-            const newCx = orig.x + orig.w / 2 + dcx;
-            const newCy = orig.y + orig.h / 2 + dcy;
-            return {
-              ...n,
-              x: newCx - newW / 2,
-              y: newCy - newH / 2,
-              width: newW,
-              height: newH,
-            };
-          });
-          liveNodesRef.current = next;
-          return next;
+        const base = liveNodesRef.current;
+        const next = base.map((n) => {
+          if (n.id !== st.targetNodeId || n.locked) return n;
+          const minW = n.type === 'DIVIDER' ? 40 : 100;
+          const minH = n.type === 'DIVIDER' ? 24 : 44;
+          const newW = Math.max(minW, orig.w + sx * localDx);
+          const newH = Math.max(minH, orig.h + sy * localDy);
+          const dw = newW - orig.w;
+          const dh = newH - orig.h;
+          const dcx = sx * (dw / 2) * ux + sy * (dh / 2) * vx;
+          const dcy = sx * (dw / 2) * uy + sy * (dh / 2) * vy;
+          const newCx = orig.x + orig.w / 2 + dcx;
+          const newCy = orig.y + orig.h / 2 + dcy;
+          return {
+            ...n,
+            x: newCx - newW / 2,
+            y: newCy - newH / 2,
+            width: newW,
+            height: newH,
+          };
         });
+        liveNodesRef.current = next;
+        setDraggingNodes(next);
         return;
       }
 
@@ -1252,11 +1365,10 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         let deg = Math.round((st.rotateOrigDeg ?? 0) + deltaDeg);
         deg = ((deg % 360) + 540) % 360 - 180;
         if (Math.abs(deg % 90) < 4) deg = Math.round(deg / 90) * 90;
-        onMoveNodes((prev) => {
-          const next = prev.map((n) => (n.id === st.targetNodeId && !n.locked ? { ...n, rotation: deg } : n));
-          liveNodesRef.current = next;
-          return next;
-        });
+        const base = liveNodesRef.current;
+        const next = base.map((n) => (n.id === st.targetNodeId && !n.locked ? { ...n, rotation: deg } : n));
+        liveNodesRef.current = next;
+        setDraggingNodes(next);
       }
     });
   };
@@ -1308,7 +1420,9 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         onCommitViewport();
       }
     } else if (st.type === 'DRAG_NODE' && st.nodeOrigins) {
+      prevGuidesKeyRef.current = '';
       setGuides([]);
+      setDraggingNodes(null);
       if (st.undoPushed) {
         const moved = latestNodes.map((n) =>
           st.nodeOrigins!.has(n.id) && !n.locked
@@ -1323,14 +1437,17 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
         onCommitNodes(moved);
       }
     } else if (st.type === 'RESIZE_NODE' && st.targetNodeId) {
+      setDraggingNodes(null);
       if (st.undoPushed) {
         onCommitNodes(latestNodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
       }
     } else if (st.type === 'ROTATE_NODE' && st.targetNodeId) {
+      setDraggingNodes(null);
       if (st.undoPushed) {
         onCommitNodes(latestNodes.map((n) => (n.id === st.targetNodeId ? { ...n, updatedAt: Date.now() } : n)));
       }
     } else if (st.type === 'EXPAND' && st.undoPushed) {
+      setDraggingNodes(null);
       onCommitNodes(latestNodes.map((n) => (!n.locked ? { ...n, updatedAt: Date.now() } : n)));
     } else if (st.type === 'FREEHAND_SELECT') {
       const lasso = freehandLassoRef.current;
@@ -1451,30 +1568,8 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
     interactionRef.current = { type: null, startX: 0, startY: 0, startPan: pan };
   };
 
-  // Adaptive grid spacing (Lucidchart Engineering Square Grid + Dot Grid)
-  let spacing = 20;
-  while (spacing * zoom < 14) spacing *= 2;
-  while (spacing * zoom > 64) spacing /= 2;
-  const minorStep = spacing * zoom;
-  const majorStep = minorStep * 5;
-  const dotColor = darkTheme ? '#343740' : '#CBD5E1';
-  const minorLineColor = darkTheme ? 'rgba(255,255,255,0.04)' : '#F1F5F9';
-  const majorLineColor = darkTheme ? 'rgba(255,255,255,0.085)' : '#E2E8F0';
-
-  const bgGridImage =
-    gridStyle === 'NONE'
-      ? 'none'
-      : gridStyle === 'DOT'
-        ? `radial-gradient(${dotColor} 1.3px, transparent 1.3px)`
-        : `linear-gradient(to right, ${majorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${majorLineColor} 1px, transparent 1px), linear-gradient(to right, ${minorLineColor} 1px, transparent 1px), linear-gradient(to bottom, ${minorLineColor} 1px, transparent 1px)`;
-  const bgGridSize =
-    gridStyle === 'DOT'
-      ? `${minorStep * 2}px ${minorStep * 2}px`
-      : `${majorStep}px ${majorStep}px, ${majorStep}px ${majorStep}px, ${minorStep}px ${minorStep}px, ${minorStep}px ${minorStep}px`;
-  const bgGridPos =
-    gridStyle === 'DOT'
-      ? `${pan.x}px ${pan.y}px`
-      : `${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px, ${pan.x}px ${pan.y}px`;
+  const { backgroundImage: bgGridImage, backgroundSize: bgGridSize, backgroundPosition: bgGridPos } =
+    computeGridBackgroundStyle(pan, zoom, gridStyle, darkTheme);
 
   const singleSelected =
     selectedNodeIds.size === 1 ? nodesMap.get(Array.from(selectedNodeIds)[0]) ?? null : null;
@@ -1492,12 +1587,14 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
           cancelAnimationFrame(rafMoveRef.current);
           rafMoveRef.current = null;
         }
+        prevGuidesKeyRef.current = '';
         pendingConnRef.current = null;
         activeStrokeRef.current = [];
         freehandLassoRef.current = [];
         boxRectRef.current = null;
         drawBoxRectRef.current = null;
         erasedIdsRef.current.clear();
+        setDraggingNodes(null);
         setPendingConn(null);
         setActiveStroke([]);
         setFreehandLasso([]);
@@ -1551,7 +1648,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       className="relative flex-1 w-full h-full overflow-hidden touch-none select-none"
     >
       {/* SVG Vector Overlay for Connectors, Strokes, Guides, Box-Select, Pending Wire */}
-      <svg className="absolute inset-0 w-full h-full pointer-events-none">
+      <svg
+        ref={svgUnderLayerRef}
+        style={{ transformOrigin: '0 0', willChange: 'transform' }}
+        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
+      >
         <ConnectorSvgDefs />
 
         {/* Alignment Guides */}
@@ -1742,6 +1843,7 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
 
       {/* Positioned Cards inside single GPU-composited World Layer */}
       <div
+        ref={worldLayerRef}
         style={{
           transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
           transformOrigin: '0 0',
@@ -1794,7 +1896,11 @@ export const InfiniteCanvas: React.FC<InfiniteCanvasProps> = ({
       </div>
 
       {/* Overlay SVG Layer ABOVE Cards/Images for Freehand Ink, Pending Connector & Marquee */}
-      <svg className="absolute inset-0 w-full h-full pointer-events-none z-25">
+      <svg
+        ref={svgOverLayerRef}
+        style={{ transformOrigin: '0 0', willChange: 'transform' }}
+        className="absolute inset-0 w-full h-full pointer-events-none overflow-visible z-25"
+      >
         {visibleStrokes.map((s) => (
           <path
             key={s.id}
