@@ -1033,12 +1033,13 @@ export function App() {
         updatedAt: now,
         lastOpenedAt: now,
       };
-      await dbStore.saveBoard(nb);
+      tabCacheRef.current.set(nb.id, { nodes: [], connectors: [], strokes: [] });
       setAllBoards((prev) => [...prev, nb]);
       setActiveBoardId(nb.id);
       setPan({ x: 0, y: 0 });
       setZoom(1);
       navigate({ view: 'document', documentId: nb.id });
+      void dbStore.saveBoard(nb);
     },
     [currentUser, navigate]
   );
@@ -1916,9 +1917,10 @@ export function App() {
       createdAt: now,
       updatedAt: now,
     };
-    await dbStore.saveBoard(np);
+    tabCacheRef.current.set(np.id, { nodes: [], connectors: [], strokes: [] });
     setAllBoards((p) => [...p, np]);
-    await openDocument(np.id, { boardOverride: np });
+    void dbStore.saveBoard(np);
+    void openDocument(np.id, { boardOverride: np });
   }, [rootDocument, currentUser, documentPages.length, openDocument]);
 
   const handleSwitchPage = useCallback(
